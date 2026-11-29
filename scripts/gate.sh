@@ -68,7 +68,14 @@ PYEOF
     return 1
   fi
   # Authoritative check: the #print axioms output the build just produced
-  # (Theorems.lean) must not depend on sorryAx.
+  # (Theorems.lean) must not depend on sorryAx. `lake build` only recompiles
+  # (and re-prints #print axioms output for) a module when it is stale —
+  # on a warm build Theorems.lean's .olean is already up to date, so the
+  # build log has no '#print axioms' line at all. Force elaboration of just
+  # that file so the check is authoritative on both cold and warm builds.
+  if ! grep -q "depends on axioms" "$LEAN_BUILD_LOG"; then
+    (cd lean && lake env lean RustWatcher/Spec/Theorems.lean) >>"$LEAN_BUILD_LOG" 2>&1 || true
+  fi
   if ! grep -q "depends on axioms" "$LEAN_BUILD_LOG"; then
     echo "lean build log has no '#print axioms' output to check — did Theorems.lean drop its #print axioms lines?" >&2
     return 1
@@ -117,8 +124,7 @@ run_mutation_gate() {
 _run_mutation_gate_body() {
   local tmp="$1"
 
-  rsync -a --exclude target --exclude .git --exclude '.lake' --exclude '.exophial' \
-    --exclude '.worktrees' --exclude '.scratch' ./ "$tmp/" >&2
+  cp -r Cargo.toml Cargo.lock crates "$tmp/"
 
   sed -i '/^pub enum WatcherAction {$/a\    MutatedSentinel,' \
     "$tmp/crates/core-model/src/generated.rs"
