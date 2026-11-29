@@ -1,8 +1,17 @@
 #!/usr/bin/env bash
+# Stratum 6 executable gate (docs/process.md): every gate kind emits one
+# flat JSON object on stdout and exits non-zero on failure — static checks,
+# the Stratum 5 mutation gate, and the Lean+Rust execution gate, all run
+# from this single entrypoint (pebble rus-fa1: "Do NOT emit separate direct
+# cargo or lake oracle entries; scripts/gate.sh runs all Lean and Rust
+# checks internally").
 set -euo pipefail
+
+cd "$(dirname "${BASH_SOURCE[0]}")/.."
 
 MODE="${1:-all}"
 
+# --- Stratum 0/3: static purity -------------------------------------------------
 check_core_purity() {
   if grep -rnE "std::(fs|net|time::SystemTime|time::Instant)|getrandom|OnceLock" crates/core-model/src/ >&2; then
     return 1
@@ -18,26 +27,148 @@ check_core_purity() {
   return 0
 }
 
-run_lean() {
-  (cd lean && lake build) >&2
+# --- Stratum 2: Invariant.lean must not import Machine.lean --------------------
+check_invariant_independent() {
+  if grep -qE '^\s*import\s+RustWatcher\.Spec\.Machine\s*$' lean/RustWatcher/Spec/Invariant.lean; then
+    echo "lean/RustWatcher/Spec/Invariant.lean must not import RustWatcher.Spec.Machine" >&2
+    return 1
+  fi
+  return 0
 }
 
+# --- Lean build (also produces the #print axioms output no_sorry checks) ------
+LEAN_BUILD_LOG="$(mktemp)"
+trap 'rm -f "$LEAN_BUILD_LOG"' EXIT
+run_lean() {
+  (cd lean && lake build) >"$LEAN_BUILD_LOG" 2>&1
+  cat "$LEAN_BUILD_LOG" >&2
+}
+
+# --- Stratum 2/4: zero sorry, zero sorryAx --------------------------------------
+check_no_sorry() {
+  # Static backstop: no literal `sorry` tactic/term anywhere in the spec,
+  # outside of comments (this doc-comment block is allowed to talk about
+  # the word "sorry" without tripping itself).
+  if ! python3 - lean/RustWatcher/Spec/*.lean <<'PYEOF'
+import re
+import sys
+
+bad = False
+for path in sys.argv[1:]:
+    with open(path, encoding="utf-8") as fh:
+        text = fh.read()
+    text = re.sub(r"/-.*?-/", "", text, flags=re.S)
+    text = re.sub(r"--.*", "", text)
+    if re.search(r"\bsorry\b", text):
+        print(f"{path}: literal 'sorry' found outside comments", file=sys.stderr)
+        bad = True
+sys.exit(1 if bad else 0)
+PYEOF
+  then
+    return 1
+  fi
+  # Authoritative check: the #print axioms output the build just produced
+  # (Theorems.lean) must not depend on sorryAx.
+  if ! grep -q "depends on axioms" "$LEAN_BUILD_LOG"; then
+    echo "lean build log has no '#print axioms' output to check — did Theorems.lean drop its #print axioms lines?" >&2
+    return 1
+  fi
+  if grep -q "sorryAx" "$LEAN_BUILD_LOG"; then
+    echo "a theorem depends on sorryAx (an unproved 'sorry') per the #print axioms output" >&2
+    return 1
+  fi
+  return 0
+}
+
+# --- Emitter drift check --------------------------------------------------------
+check_emitter() {
+  python3 scripts/emit_rust.py --check >&2
+}
+
+# --- Rust execution gate --------------------------------------------------------
 run_cargo() {
   cargo test --offline >&2
 }
 
+# --- Stratum 5: mutation gate ----------------------------------------------------
+# Copies the repo to a temp dir, injects an unhandled WatcherAction variant
+# into the emitted enum, and asserts `cargo check` on core-model fails with a
+# non-exhaustive-match error — proving `action_label`'s exhaustive match (and
+# therefore every other exhaustive match over WatcherAction) is load-bearing,
+# not decorative.
+run_mutation_gate() {
+  local tmp
+  tmp="$(mktemp -d)"
+  trap 'rm -rf "$tmp"' RETURN
+
+  rsync -a --exclude target --exclude .git --exclude '.lake' --exclude '.exophial' \
+    --exclude '.worktrees' --exclude '.scratch' ./ "$tmp/" >&2
+
+  sed -i '/^pub enum WatcherAction {$/a\    MutatedSentinel,' \
+    "$tmp/crates/core-model/src/generated.rs"
+  if ! grep -q MutatedSentinel "$tmp/crates/core-model/src/generated.rs"; then
+    echo "mutation gate: failed to inject MutatedSentinel variant" >&2
+    return 1
+  fi
+
+  local out
+  local status=0
+  out="$(cd "$tmp" && cargo check -p rust-watcher-core-model --offline --target-dir "$tmp/target" 2>&1)" || status=$?
+  echo "$out" >&2
+
+  if [ "$status" -eq 0 ]; then
+    echo "mutation gate: cargo check succeeded after adding an unhandled WatcherAction variant (totality is not enforced)" >&2
+    return 1
+  fi
+  if ! grep -qE "non-exhaustive patterns|E0004" <<<"$out"; then
+    echo "mutation gate: cargo check failed, but not with the expected non-exhaustive-match error" >&2
+    return 1
+  fi
+  return 0
+}
+
+run_all_checks() {
+  local purity_ok=true lean_ok=true no_sorry_ok=true emitter_ok=true
+  local mutation_ok=true cargo_ok=true invariant_ok=true
+
+  check_core_purity || purity_ok=false
+  check_invariant_independent || invariant_ok=false
+  run_lean || lean_ok=false
+  check_no_sorry || no_sorry_ok=false
+  check_emitter || emitter_ok=false
+  run_mutation_gate || mutation_ok=false
+  run_cargo || cargo_ok=false
+
+  [ "$purity_ok" = true ] && [ "$invariant_ok" = true ] && [ "$lean_ok" = true ] \
+    && [ "$no_sorry_ok" = true ] && [ "$emitter_ok" = true ] && [ "$mutation_ok" = true ] \
+    && [ "$cargo_ok" = true ]
+  local overall=$?
+
+  OK=$([ "$overall" -eq 0 ] && echo true || echo false)
+  PURITY_OK=$purity_ok
+  INVARIANT_OK=$invariant_ok
+  LEAN_OK=$lean_ok
+  NO_SORRY_OK=$no_sorry_ok
+  EMITTER_OK=$emitter_ok
+  MUTATION_OK=$mutation_ok
+  CARGO_OK=$cargo_ok
+  return "$overall"
+}
+
 case "$MODE" in
   all)
-    check_core_purity
-    run_lean
-    run_cargo
-    echo '{"ok":true,"steps.core_purity.ok":true,"steps.lean_build.ok":true,"steps.cargo_test.ok":true,"passed":3,"failed":0}'
+    status=0
+    run_all_checks || status=$?
+    printf '{"ok":%s,"purity_ok":%s,"invariant_independent_ok":%s,"lean_ok":%s,"no_sorry_ok":%s,"emitter_ok":%s,"mutation_ok":%s,"cargo_ok":%s}\n' \
+      "$OK" "$PURITY_OK" "$INVARIANT_OK" "$LEAN_OK" "$NO_SORRY_OK" "$EMITTER_OK" "$MUTATION_OK" "$CARGO_OK"
+    exit "$status"
     ;;
   --verify-core-model)
-    check_core_purity
-    run_lean
-    run_cargo
-    echo '{"ok":true,"purity_ok":true,"lean_ok":true,"cargo_ok":true}'
+    status=0
+    run_all_checks || status=$?
+    printf '{"ok":%s,"purity_ok":%s,"lean_ok":%s,"no_sorry_ok":%s,"emitter_ok":%s,"mutation_ok":%s,"cargo_ok":%s}\n' \
+      "$OK" "$PURITY_OK" "$LEAN_OK" "$NO_SORRY_OK" "$EMITTER_OK" "$MUTATION_OK" "$CARGO_OK"
+    exit "$status"
     ;;
   *)
     echo "Unknown gate mode: $MODE" >&2
