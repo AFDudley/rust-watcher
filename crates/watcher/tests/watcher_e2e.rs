@@ -1,6 +1,7 @@
 //! Shallow end-to-end watcher-shell tests, run against both
-//! [`InMemoryWatcherStore`] and the real [`SqliteWatcherStore`] (shelled out
-//! to the `sqlite3` binary): fork reorg cascade, proof-envelope integrity,
+//! [`InMemoryWatcherStore`] and the real [`SqliteWatcherStore`] (an
+//! in-process `rusqlite::Connection`): fork reorg cascade, proof-envelope
+//! integrity (a real Ethereum Merkle-Patricia Trie inclusion proof, RW-004),
 //! mid-block crash-resume, and checkpoint export/import round-trip +
 //! tampered-snapshot rejection. [`sqlite_cascade_ok`] additionally asserts
 //! `ON DELETE CASCADE` directly at the SQL level.
@@ -13,10 +14,31 @@
 use std::collections::{HashMap, VecDeque};
 use std::path::{Path, PathBuf};
 
+use alloy_trie::{proof::ProofRetainer, HashBuilder, Nibbles};
+
 use rust_watcher::{
     BlockHash, BlockHeader, ContractWatcher, ContractWatcherOutput, IndexedEvent, InMemoryWatcherStore, ProofEnvelope,
     ProofKind, SqliteWatcherStore, StateEntry, WatcherAction, WatcherEngine, WatcherStore,
 };
+
+/// Builds a real single-leaf Ethereum Merkle-Patricia trie whose path is
+/// `keccak256(key)` (the same "hashed-key" trie layout
+/// `ProofEnvelope::verify` walks — real Ethereum storage tries are keyed by
+/// `keccak256(slot)`, never the raw slot) containing `value`, and returns
+/// `(root, proof_nodes)` — the exact shape `ProofEnvelope::new` consumes.
+/// Test fixtures build one of these per event instead of placeholder bytes
+/// so every event an engine processes carries a genuinely verifiable
+/// inclusion proof.
+fn build_leaf_proof(key: &[u8], value: &[u8]) -> ([u8; 32], Vec<Vec<u8>>) {
+    let path = alloy_primitives::keccak256(key);
+    let nibbles = Nibbles::unpack(path);
+    let retainer = ProofRetainer::from_iter([nibbles.clone()]);
+    let mut hash_builder = HashBuilder::default().with_proof_retainer(retainer);
+    hash_builder.add_leaf(nibbles, value);
+    let root = hash_builder.root();
+    let nodes: Vec<Vec<u8>> = hash_builder.take_proof_nodes().into_nodes_sorted().into_iter().map(|(_, n)| n.to_vec()).collect();
+    (root.0, nodes)
+}
 
 // --- test fixtures: a substitute BlockSource + a dummy generic ContractWatcher ---
 
@@ -83,13 +105,10 @@ fn hdr(hash: u64, parent: u64, number: u64) -> BlockHeader {
 
 fn mk_event(block_hash: u64, block_number: u64, log_index: u64, seed: u8) -> IndexedEvent {
     let bh = BlockHash { val: block_hash };
-    let proof = ProofEnvelope::new(
-        bh.clone(),
-        ProofKind::Receipt,
-        vec![seed],
-        vec![seed.wrapping_add(1)],
-        vec![seed.wrapping_add(2), seed.wrapping_add(3)],
-    );
+    let key = vec![seed];
+    let value = vec![seed.wrapping_add(1)];
+    let (root, proof_nodes) = build_leaf_proof(&key, &value);
+    let proof = ProofEnvelope::new(bh.clone(), ProofKind::Receipt, root, key, value, proof_nodes);
     IndexedEvent {
         block_hash: bh,
         block_number,
@@ -261,12 +280,15 @@ fn reorg_cascade_ok() {
 
 #[test]
 fn proof_envelope_ok() {
-    let envelope = ProofEnvelope::new(BlockHash { val: 1 }, ProofKind::Receipt, vec![1, 2], vec![3, 4], vec![5, 6, 7]);
+    let key = vec![1u8, 2];
+    let value = vec![3u8, 4];
+    let (root, proof_nodes) = build_leaf_proof(&key, &value);
+    let envelope = ProofEnvelope::new(BlockHash { val: 1 }, ProofKind::Receipt, root, key, value, proof_nodes);
     assert!(envelope.verify(), "a freshly constructed envelope must verify");
 
     let mut tampered = envelope.clone();
-    tampered.proof_bytes[0] ^= 0xFF;
-    assert!(!tampered.verify(), "mutating proof_bytes after construction must invalidate the commitment");
+    tampered.proof_nodes[0][0] ^= 0xFF;
+    assert!(!tampered.verify(), "mutating a proof node after construction must invalidate the commitment");
 
     let mut tampered_value = envelope.clone();
     tampered_value.value = vec![9, 9];

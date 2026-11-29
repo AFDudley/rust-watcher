@@ -198,6 +198,47 @@ run_verify_watcher() {
   return "$overall"
 }
 
+# --- Stratum 6 (pebble rus-27d): adapter-integration E2E gate --------------------
+# Each named test in crates/watcher/tests/rpc_mpt_e2e.rs is run individually
+# by exact name, same approach and same false-open guard as
+# `run_watcher_test` above (grep the literal "test <name> ... ok" line, not
+# merely the exit code, so a renamed/deleted test cannot report a false
+# pass).
+run_adapter_test() {
+  local name="$1"
+  local out
+  local status=0
+  out="$(cargo test -p rust-watcher --offline --test rpc_mpt_e2e -- --exact "$name" 2>&1)" || status=$?
+  echo "$out" >&2
+  if [ "$status" -ne 0 ]; then
+    return 1
+  fi
+  if ! grep -qE "^test ${name} \.\.\. ok\$" <<<"$out"; then
+    echo "adapter gate: expected test '${name}' to run and report ok, but it did not" >&2
+    return 1
+  fi
+  return 0
+}
+
+run_verify_adapters() {
+  local rusqlite_ok=true mpt_proof_ok=true rpc_chunking_ok=true rpc_reorg_ok=true
+
+  run_adapter_test rusqlite_ok || rusqlite_ok=false
+  run_adapter_test mpt_proof_ok || mpt_proof_ok=false
+  run_adapter_test rpc_chunking_ok || rpc_chunking_ok=false
+  run_adapter_test rpc_reorg_ok || rpc_reorg_ok=false
+
+  [ "$rusqlite_ok" = true ] && [ "$mpt_proof_ok" = true ] && [ "$rpc_chunking_ok" = true ] && [ "$rpc_reorg_ok" = true ]
+  local overall=$?
+
+  ADAPTERS_OK=$([ "$overall" -eq 0 ] && echo true || echo false)
+  RUSQLITE_OK=$rusqlite_ok
+  MPT_PROOF_OK=$mpt_proof_ok
+  RPC_CHUNKING_OK=$rpc_chunking_ok
+  RPC_REORG_OK=$rpc_reorg_ok
+  return "$overall"
+}
+
 run_all_checks() {
   local purity_ok=true lean_ok=true no_sorry_ok=true emitter_ok=true
   local mutation_ok=true cargo_ok=true invariant_ok=true
@@ -246,6 +287,13 @@ case "$MODE" in
     run_verify_watcher || status=$?
     printf '{"ok":%s,"extend_ok":%s,"crash_resume_ok":%s,"reorg_cascade_ok":%s,"proof_envelope_ok":%s,"checkpoint_ok":%s,"sqlite_cascade_ok":%s}\n' \
       "$WATCHER_OK" "$EXTEND_OK" "$CRASH_RESUME_OK" "$REORG_CASCADE_OK" "$PROOF_ENVELOPE_OK" "$CHECKPOINT_OK" "$SQLITE_CASCADE_OK"
+    exit "$status"
+    ;;
+  --verify-adapters)
+    status=0
+    run_verify_adapters || status=$?
+    printf '{"ok":%s,"rusqlite_ok":%s,"mpt_proof_ok":%s,"rpc_chunking_ok":%s,"rpc_reorg_ok":%s}\n' \
+      "$ADAPTERS_OK" "$RUSQLITE_OK" "$MPT_PROOF_OK" "$RPC_CHUNKING_OK" "$RPC_REORG_OK"
     exit "$status"
     ;;
   *)

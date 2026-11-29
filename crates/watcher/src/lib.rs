@@ -4,17 +4,23 @@
 //! upstream is `rust_watcher_core_model::step` itself, which this crate
 //! calls but never reimplements.
 //!
-//! - [`types`]: `WatchedContract`, `IndexedEvent`, `ProofEnvelope` (RW-004),
-//!   `CheckpointSnapshot` (RW-003).
+//! - [`types`]: `WatchedContract`, `IndexedEvent`, `ProofEnvelope` (RW-004,
+//!   a real Ethereum Merkle-Patricia Trie inclusion proof verified via
+//!   `alloy_trie::proof::verify_proof`), `CheckpointSnapshot` (RW-003, a
+//!   SHA-256 content digest).
 //! - [`traits`]: `BlockSource`, `ContractWatcher`, `WatcherStore`.
 //! - [`store`] / [`sqlite`]: `InMemoryWatcherStore` and `SqliteWatcherStore`
-//!   (the real `ON DELETE CASCADE` store, shelled out to the `sqlite3`
-//!   binary — RW-003).
+//!   (the real `ON DELETE CASCADE` store, backed by an in-process
+//!   `rusqlite::Connection` against the system `libsqlite3` — RW-003).
+//! - [`rpc`]: `JsonRpcBlockSource`, a `BlockSource` over a plain HTTP/1.1
+//!   JSON-RPC 2.0 Ethereum node connection (`std::net::TcpStream` +
+//!   `serde_json`), with automatic chunked `eth_getLogs` and
+//!   `eth_getProof`-sourced `ProofEnvelope`s.
 //! - [`engine`]: `WatcherEngine`, the read -> pure `step` -> write sandwich.
 #![forbid(unsafe_code)]
 
-mod digest;
 pub mod engine;
+pub mod rpc;
 pub mod sqlite;
 pub mod store;
 pub mod traits;

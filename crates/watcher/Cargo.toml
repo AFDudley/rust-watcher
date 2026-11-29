@@ -6,3 +6,20 @@ license.workspace = true
 
 [dependencies]
 rust-watcher-core-model = { path = "../core-model" }
+
+# RW-27d: audited crates.io libraries replacing the Stage-0 placeholder
+# adapters (hand-rolled FNV digest, `sqlite3`-CLI shelling). Every version is
+# pinned exactly (`=x.y.z`) because this workspace's offline Nix gate
+# vendors precisely what `Cargo.lock` names — an unpinned `^` requirement
+# letting cargo pick a newer release the vendor directory does not contain
+# breaks the offline build. `ruint` (alloy-primitives' bignum backend) is
+# pinned transitively in `Cargo.lock` to 1.17.2: 1.18+ requires rustc 1.90,
+# newer than this workspace's pinned Rust 1.86.0.
+rusqlite = "=0.31.0"
+serde = { version = "=1.0.229", features = ["derive"] }
+serde_json = "=1.0.154"
+sha2 = "=0.10.9"
+hex = "=0.4.3"
+alloy-primitives = "=0.8.26"
+alloy-rlp = "=0.3.17"
+alloy-trie = "=0.7.9"

@@ -2,13 +2,21 @@
 //! `checkpoint-snapshot`, `contract-watcher`). RW-005: nothing in this
 //! module names a specific protocol — addresses, topics, keys and values
 //! are opaque bytes chosen by whatever `ContractWatcher` implementation a
-//! caller supplies.
+//! caller supplies. The *cryptographic primitives* `ProofEnvelope::verify`
+//! and `CheckpointSnapshot::verify` run on (keccak256 + a real Ethereum
+//! Merkle-Patricia Trie proof check, and SHA-256) are not themselves a
+//! protocol decision — any Merkle-proved state backend keyed by a 32-byte
+//! root and RLP trie nodes can supply a `ProofEnvelope`; this module never
+//! branches on what chain or contract produced one.
 //!
 //! [`BlockHash`], [`BlockHeader`], [`BlockProgress`] are re-exported from
 //! `rust_watcher_core_model` (the single `reorg-cursor` chain shape); this
 //! module adds the watcher-shell types layered on top of that pure core.
 
-use crate::digest::digest_parts;
+use alloy_primitives::{keccak256, Bytes, Keccak256, B256};
+use alloy_trie::{proof::verify_proof, Nibbles};
+use sha2::{Digest, Sha256};
+
 pub use rust_watcher_core_model::{BlockHash, BlockHeader, BlockProgress};
 
 /// A protocol-supplied contract registration: which address to watch, a
@@ -46,39 +54,81 @@ pub enum ProofKind {
     Storage,
 }
 
-/// A content-addressed event or storage value paired with its inclusion
-/// proof, anchored to a `block_hash` (glossary.md `proof-envelope`).
-/// `commitment_hash` is computed once at construction over every other
-/// field (RW-004): [`ProofEnvelope::verify`] recomputes it and any field
-/// mutated after construction — including the proof bytes themselves —
-/// makes the envelope fail verification.
+/// A content-addressed event or storage value paired with a real Ethereum
+/// Merkle-Patricia Trie inclusion proof, anchored to a `block_hash`
+/// (glossary.md `proof-envelope`) and to `root` — the state/receipt trie
+/// root the proof is checked against (RW-004).
+///
+/// `commitment_hash` is a keccak256 digest computed once at construction
+/// over every other field: [`ProofEnvelope::verify`] recomputes it first,
+/// so any field mutated in-place after construction (including `root`,
+/// `key`, `value`, or any single `proof_nodes` entry) is caught before the
+/// — separate, and strictly stronger — real trie-math check ever runs.
+/// That second check is what [`alloy_trie::proof::verify_proof`] performs:
+/// walking `proof_nodes` from `root` down to the leaf at `key` and
+/// confirming it decodes to `value`. A proof whose commitment is
+/// self-consistent (e.g. freshly reconstructed via [`Self::from_parts`]
+/// over tampered fields) but whose nodes do not actually chain to `root`
+/// is rejected by this second check, not the first — real cryptography,
+/// not mere content-addressing.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct ProofEnvelope {
     pub block_hash: BlockHash,
     pub kind: ProofKind,
+    /// The Merkle-Patricia trie root this proof is anchored to.
+    pub root: [u8; 32],
     pub key: Vec<u8>,
     pub value: Vec<u8>,
-    pub proof_bytes: Vec<u8>,
-    pub commitment_hash: u64,
+    /// Ordered RLP-encoded trie nodes from `root` down to the leaf
+    /// containing `value` at `key` — a real inclusion proof, parsed and
+    /// walked by `alloy_trie::proof::verify_proof`, not placeholder bytes.
+    pub proof_nodes: Vec<Vec<u8>>,
+    pub commitment_hash: [u8; 32],
 }
 
 impl ProofEnvelope {
-    /// Builds an envelope and computes its commitment hash over
-    /// `(block_hash, kind, key, value, proof_bytes)`.
+    /// Builds an envelope and computes its commitment hash over every
+    /// other field.
     #[must_use]
-    pub fn new(block_hash: BlockHash, kind: ProofKind, key: Vec<u8>, value: Vec<u8>, proof_bytes: Vec<u8>) -> Self {
-        let commitment_hash = Self::compute_hash(&block_hash, kind, &key, &value, &proof_bytes);
-        Self { block_hash, kind, key, value, proof_bytes, commitment_hash }
+    pub fn new(
+        block_hash: BlockHash,
+        kind: ProofKind,
+        root: [u8; 32],
+        key: Vec<u8>,
+        value: Vec<u8>,
+        proof_nodes: Vec<Vec<u8>>,
+    ) -> Self {
+        let commitment_hash = Self::compute_hash(&block_hash, kind, &root, &key, &value, &proof_nodes);
+        Self { block_hash, kind, root, key, value, proof_nodes, commitment_hash }
     }
 
-    fn compute_hash(block_hash: &BlockHash, kind: ProofKind, key: &[u8], value: &[u8], proof_bytes: &[u8]) -> u64 {
+    fn compute_hash(
+        block_hash: &BlockHash,
+        kind: ProofKind,
+        root: &[u8; 32],
+        key: &[u8],
+        value: &[u8],
+        proof_nodes: &[Vec<u8>],
+    ) -> [u8; 32] {
         let kind_tag: &[u8] = match kind {
             ProofKind::Receipt => b"receipt",
             ProofKind::Storage => b"storage",
         };
-        digest_parts(&[&block_hash.val.to_le_bytes(), kind_tag, key, value, proof_bytes])
+        let mut hasher = Keccak256::new();
+        hasher.update(block_hash.val.to_le_bytes());
+        hasher.update(kind_tag);
+        hasher.update(root);
+        hasher.update((key.len() as u64).to_le_bytes());
+        hasher.update(key);
+        hasher.update((value.len() as u64).to_le_bytes());
+        hasher.update(value);
+        hasher.update((proof_nodes.len() as u64).to_le_bytes());
+        for node in proof_nodes {
+            hasher.update((node.len() as u64).to_le_bytes());
+            hasher.update(node);
+        }
+        hasher.finalize().0
     }
-
 
     /// Reconstructs an envelope from already-persisted fields without
     /// recomputing `commitment_hash` — used when reading a stored row
@@ -88,19 +138,44 @@ impl ProofEnvelope {
     pub fn from_parts(
         block_hash: BlockHash,
         kind: ProofKind,
+        root: [u8; 32],
         key: Vec<u8>,
         value: Vec<u8>,
-        proof_bytes: Vec<u8>,
-        commitment_hash: u64,
+        proof_nodes: Vec<Vec<u8>>,
+        commitment_hash: [u8; 32],
     ) -> Self {
-        Self { block_hash, kind, key, value, proof_bytes, commitment_hash }
+        Self { block_hash, kind, root, key, value, proof_nodes, commitment_hash }
     }
-    /// RW-004: true iff `commitment_hash` matches a fresh recomputation
-    /// over the envelope's own fields — the deterministic proof commitment
-    /// check the watcher boundary runs before an event's proof is trusted.
+
+    /// RW-004: true iff BOTH (1) `commitment_hash` matches a fresh
+    /// recomputation over the envelope's own fields, catching any
+    /// post-construction in-place tamper, AND (2) `proof_nodes` is a real
+    /// Merkle-Patricia inclusion proof chaining `key` -> `value` under
+    /// `root` — `alloy_trie::proof::verify_proof` rejects a tampered
+    /// value, key, root, or any single proof node even when it was
+    /// re-committed (e.g. via [`Self::from_parts`]) to look
+    /// content-address-consistent.
+    ///
+    /// The trie path walked is `keccak256(key)`, not `key` itself — the
+    /// same "hashed-key" trie Ethereum's real state/storage tries use
+    /// (a storage trie is keyed by `keccak256(slot)`, never the raw
+    /// slot). This also sidesteps a real `alloy_trie` edge case: the
+    /// library's `root()` always force-hashes the top-level node
+    /// (matching the real protocol), but `verify_proof`'s node-matching
+    /// only hashes a node when it is >= 32 bytes — a one-leaf trie keyed
+    /// by a short raw key can serialize under 32 bytes and the two rules
+    /// then disagree. `keccak256(key)` is always 32 bytes, so the leaf's
+    /// encoded path alone already pushes the leaf node over the 32-byte
+    /// line, keeping both rules consistent even for a single-entry trie.
     #[must_use]
     pub fn verify(&self) -> bool {
-        self.commitment_hash == Self::compute_hash(&self.block_hash, self.kind, &self.key, &self.value, &self.proof_bytes)
+        if self.commitment_hash != Self::compute_hash(&self.block_hash, self.kind, &self.root, &self.key, &self.value, &self.proof_nodes) {
+            return false;
+        }
+        let path = keccak256(&self.key);
+        let nibbles = Nibbles::unpack(path);
+        let nodes: Vec<Bytes> = self.proof_nodes.iter().map(|n| Bytes::copy_from_slice(n)).collect();
+        verify_proof(B256::from(self.root), nibbles, Some(self.value.clone()), nodes.iter()).is_ok()
     }
 }
 
@@ -126,9 +201,10 @@ pub struct ActionIntent {
 
 /// Portable, content-addressed export/import state boundary
 /// (glossary.md `checkpoint-snapshot`) letting a new client bootstrap from
-/// a snapshot instead of scanning from genesis. `snapshot_hash` is computed
-/// once at construction over every other field; [`CheckpointSnapshot::verify`]
-/// is the RW-003 integrity check a store must run before importing one.
+/// a snapshot instead of scanning from genesis. `snapshot_hash` is a
+/// SHA-256 digest computed once at construction over every other field;
+/// [`CheckpointSnapshot::verify`] is the RW-003 integrity check a store
+/// must run before importing one.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct CheckpointSnapshot {
     pub chain_id: u64,
@@ -136,7 +212,7 @@ pub struct CheckpointSnapshot {
     pub head_number: u64,
     pub progress: Vec<BlockProgress>,
     pub state_entries: Vec<StateEntry>,
-    pub snapshot_hash: u64,
+    pub snapshot_hash: [u8; 32],
 }
 
 impl CheckpointSnapshot {
@@ -146,28 +222,32 @@ impl CheckpointSnapshot {
         Self { chain_id, head_hash, head_number, progress, state_entries, snapshot_hash }
     }
 
-    fn compute_hash(chain_id: u64, head_hash: &BlockHash, head_number: u64, progress: &[BlockProgress], state_entries: &[StateEntry]) -> u64 {
-        let mut parts: Vec<Vec<u8>> = Vec::with_capacity(2 + progress.len() * 7 + state_entries.len() * 4);
-        parts.push(chain_id.to_le_bytes().to_vec());
-        parts.push(head_hash.val.to_le_bytes().to_vec());
-        parts.push(head_number.to_le_bytes().to_vec());
+    fn compute_hash(chain_id: u64, head_hash: &BlockHash, head_number: u64, progress: &[BlockProgress], state_entries: &[StateEntry]) -> [u8; 32] {
+        let mut hasher = Sha256::new();
+        hasher.update(chain_id.to_le_bytes());
+        hasher.update(head_hash.val.to_le_bytes());
+        hasher.update(head_number.to_le_bytes());
+        hasher.update((progress.len() as u64).to_le_bytes());
         for bp in progress {
-            parts.push(bp.hash.val.to_le_bytes().to_vec());
-            parts.push(bp.parent_hash.val.to_le_bytes().to_vec());
-            parts.push(bp.number.to_le_bytes().to_vec());
-            parts.push(bp.num_events.to_le_bytes().to_vec());
-            parts.push(bp.last_processed_event_index.to_le_bytes().to_vec());
-            parts.push(vec![u8::from(bp.is_complete)]);
-            parts.push(vec![u8::from(bp.is_pruned)]);
+            hasher.update(bp.hash.val.to_le_bytes());
+            hasher.update(bp.parent_hash.val.to_le_bytes());
+            hasher.update(bp.number.to_le_bytes());
+            hasher.update(bp.num_events.to_le_bytes());
+            hasher.update(bp.last_processed_event_index.to_le_bytes());
+            hasher.update([u8::from(bp.is_complete)]);
+            hasher.update([u8::from(bp.is_pruned)]);
         }
+        hasher.update((state_entries.len() as u64).to_le_bytes());
         for entry in state_entries {
-            parts.push(entry.block_hash.val.to_le_bytes().to_vec());
-            parts.push(entry.contract.clone());
-            parts.push(entry.key.clone());
-            parts.push(entry.value.clone());
+            hasher.update(entry.block_hash.val.to_le_bytes());
+            hasher.update((entry.contract.len() as u64).to_le_bytes());
+            hasher.update(&entry.contract);
+            hasher.update((entry.key.len() as u64).to_le_bytes());
+            hasher.update(&entry.key);
+            hasher.update((entry.value.len() as u64).to_le_bytes());
+            hasher.update(&entry.value);
         }
-        let refs: Vec<&[u8]> = parts.iter().map(Vec::as_slice).collect();
-        digest_parts(&refs)
+        hasher.finalize().into()
     }
 
     /// RW-003: true iff `snapshot_hash` matches a fresh recomputation over
