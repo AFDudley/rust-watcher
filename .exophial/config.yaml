@@ -1,0 +1,90 @@
+coordination_repo: "/home/rix/code/git_puller/repos/rust-watcher"
+integration_branch: "integrated"
+poll_interval: 5
+inspect_interval: 5
+
+dispatcher:
+  max_workers: 4
+  task_timeout: 3600
+  backend: omp
+
+gate:
+  command: ["bash", "scripts/gate.sh"]
+  timeout: 600
+  image: flake
+
+spec_dir: "contracts/specs"
+
+invariants:
+  sources:
+    - ".exophial/invariants.ir.json"
+    - "docs/process.md"
+  id_pattern: "^RW-[0-9]{3}$"
+
+oracle_entrypoints:
+  - "scripts/*.sh"
+
+phases:
+  - name: stratum_0
+    gate: "bash scripts/gate.sh"
+    description: "Fix the domain vocabulary in glossary.md and .exophial/lkb/"
+  - name: stratum_1
+    gate: "bash scripts/gate.sh"
+    description: "Make the state space a closed Lean and #![no_std] Rust type"
+  - name: stratum_2
+    gate: "bash scripts/gate.sh"
+    description: "State the invariant before any transition (Invariant.lean imports no Machine.lean)"
+  - name: stratum_3
+    gate: "bash scripts/gate.sh"
+    description: "Parse once at the edge; zero IO/std/Json inside crates/core-model"
+  - name: stratum_5
+    gate: "bash scripts/gate.sh"
+    description: "Prove totality with exhaustive match and mutation gate"
+  - name: stratum_6
+    gate: "bash scripts/gate.sh"
+    description: "Run shallow end-to-end gate and properties"
+
+intake_derivation:
+  tiers:
+    small: "anthropic/claude-sonnet-5"
+    frontier: "claude-opus-5"
+  thinking_budgets:
+    small: 4000
+    frontier: 16000
+  routing:
+    negligible: small
+    marginal: small
+    critical: frontier
+    catastrophic: frontier
+
+worker_model:
+  tiers:
+    default: "anthropic/claude-sonnet-5"
+    frontier: "claude-opus-5"
+    haiku: "anthropic/claude-haiku-5-5"
+    local_5090: "vllm/qwen3.8-27b-ablit"
+    hydrogen: "gemini-4-hydrogen-high"
+    flash: "gemini-3.8-flash-high"
+  routing:
+    default: default
+
+workers:
+  hydrogen:
+    backend: agy
+    model: "gemini-4-hydrogen-high"
+    credential:
+      command: ["cat", "/home/rix/.gemini/antigravity-cli/antigravity-oauth-token"]
+  flash:
+    backend: agy
+    model: "gemini-3.8-flash-high"
+    credential:
+      command: ["cat", "/home/rix/.gemini/antigravity-cli/antigravity-oauth-token"]
+  default:
+    backend: omp
+    credential:
+      command: ["omp", "token", "anthropic"]
+
+judge_tier: local_5090
+
+llm_transport:
+  backend: claude_cli

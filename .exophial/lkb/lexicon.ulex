@@ -1,0 +1,28 @@
+noun_sg('block-progress', 'block-progress', neutr).
+noun_sg('reorg-cursor', 'reorg-cursor', neutr).
+noun_sg('proof-envelope', 'proof-envelope', neutr).
+noun_sg('checkpoint-snapshot', 'checkpoint-snapshot', neutr).
+noun_sg('contract-watcher', 'contract-watcher', neutr).
+noun_sg('core-model', 'core-model', neutr).
+noun_sg('translation-validation', 'translation-validation', neutr).
+noun_sg('registry', 'registry', neutr).
+noun_sg('invariant', 'invariant', neutr).
+noun_sg('result', 'result', neutr).
+tv_finsg('validates', 'validate').
+tv_infpl('validate', 'validate').
+tv_pp('validated', 'validate').
+tv_finsg('transitions', 'transition').
+tv_infpl('transition', 'transition').
+tv_pp('transitioned', 'transition').
+tv_finsg('verifies', 'verify').
+tv_infpl('verify', 'verify').
+tv_pp('verified', 'verify').
+tv_finsg('processes', 'process').
+tv_infpl('process', 'process').
+tv_pp('processed', 'process').
+tv_finsg('exports', 'export').
+tv_infpl('export', 'export').
+tv_pp('exported', 'export').
+tv_finsg('reports', 'report').
+tv_infpl('report', 'report').
+tv_pp('reported', 'report').

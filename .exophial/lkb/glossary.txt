@@ -1,0 +1,6 @@
+Every reorg-cursor validates a block-progress.
+Every core-model transitions a block-progress.
+Every core-model verifies a translation-validation.
+Every contract-watcher processes a proof-envelope.
+Every contract-watcher exports a checkpoint-snapshot.
+Every registry validates an invariant.

@@ -1,0 +1,15 @@
+/target/
+/lean/.lake/
+/.scratch/
+/.worktrees/
+/.exophial/cache/
+/.exophial/logs/
+/.exophial/locks/
+/.exophial/captures/
+/.exophial/graded/
+/.exophial/worker-clones/
+/.exophial/worker-pebbles/
+/.exophial/worker-seeds/
+!.exophial/config.yaml
+!.exophial/invariants.ir.json
+!.exophial/lkb/

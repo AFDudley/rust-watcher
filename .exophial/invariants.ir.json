@@ -1,0 +1,59 @@
+{
+  "version": 1,
+  "records": [
+    {
+      "id": "RW-000",
+      "parent": null,
+      "ace": "Every rust-watcher state transition executes in one authoritative #![no_std]+alloc Rust core-model anchored on Lean 4.35.0 and passes all static, mutation, and execution gates with zero skipped checks.",
+      "rung": "construction",
+      "proof_ref": null,
+      "module": "docs/process.md",
+      "stage": "stage-0"
+    },
+    {
+      "id": "RW-001",
+      "parent": "RW-000",
+      "ace": "Every indexed block records parent-hash-chained BlockProgress with intra-block event cursor and cascades reorg rollback cleanly with zero orphaned, skipped, or duplicate events.",
+      "rung": "proof",
+      "proof_ref": null,
+      "module": "docs/process.md",
+      "stage": "stage-0"
+    },
+    {
+      "id": "RW-002",
+      "parent": "RW-000",
+      "ace": "No std::fs, std::net, ambient clock, RNG, or unverified translator sits inside crates/core-model; Lean->Rust emitted code is translation-validated back to Lean 4 via Charon and Aeneas.",
+      "rung": "construction",
+      "proof_ref": null,
+      "module": "docs/process.md",
+      "stage": "stage-0"
+    },
+    {
+      "id": "RW-003",
+      "parent": "RW-001",
+      "ace": "Persistent watcher storage uses unified SQLite with WAL mode, FOREIGN KEY ON DELETE CASCADE, active and sparse out-of-order block indexing, and portable checkpoint export and import.",
+      "rung": "check",
+      "proof_ref": null,
+      "module": "docs/process.md",
+      "stage": "stage-1"
+    },
+    {
+      "id": "RW-004",
+      "parent": "RW-001",
+      "ace": "Every served event and storage query can carry a cryptographic Ethereum receipt or storage Merkle-Patricia proof anchored to blockHash.",
+      "rung": "check",
+      "proof_ref": null,
+      "module": "docs/process.md",
+      "stage": "stage-1"
+    },
+    {
+      "id": "RW-005",
+      "parent": "RW-000",
+      "ace": "The rust-watcher library crate remains protocol-agnostic behind ContractWatcher and EventReducer traits with zero Armada-specific logic, deprecating watcher-v2, watcher-ts, and Ponder.",
+      "rung": "construction",
+      "proof_ref": null,
+      "module": "README.md",
+      "stage": "stage-0"
+    }
+  ]
+}
