@@ -99,7 +99,23 @@ run_cargo() {
 run_mutation_gate() {
   local tmp
   tmp="$(mktemp -d)"
-  trap 'rm -rf "$tmp"' RETURN
+
+  local result=0
+  _run_mutation_gate_body "$tmp" || result=$?
+  rm -rf "$tmp"
+  return "$result"
+}
+
+# Does the actual work for run_mutation_gate. Split out so cleanup of $tmp is
+# a single explicit `rm -rf` in the caller on every path (success, each
+# early `return 1`, or an unexpected error) instead of a `trap ... RETURN`:
+# a RETURN trap set inside a function stays armed after that function
+# returns and fires again on the *next* function return in the same call
+# chain (observed here as `run_all_checks`'s `return "$overall"` failing
+# with `tmp: unbound variable` under `set -u`, since by then `tmp` is a
+# local of a function that already exited).
+_run_mutation_gate_body() {
+  local tmp="$1"
 
   rsync -a --exclude target --exclude .git --exclude '.lake' --exclude '.exophial' \
     --exclude '.worktrees' --exclude '.scratch' ./ "$tmp/" >&2
