@@ -1,0 +1,123 @@
+{
+  "id": "derived-rus-ca2",
+  "original_statement": "What must hold? State the invariant or expectation this concerns. If a core-model verifies a translation-validation then the core-model reports a result.\nWhat holds now? Describe the current, observed state. No standalone executable service, query endpoint, checkpoint command, or executable Lean-versus-Rust differential conformance check exists for the watcher.\nHow do you see it? Describe exactly how to observe this for yourself \u2014 the steps to reproduce, or how you would demo it. The conformance and service verification output reports ok equal to true, lean_rust_conformance_ok equal to true, http_logs_ok equal to true, http_proof_ok equal to true, cli_checkpoint_ok equal to true, and lazy_index_ok equal to true.\nWhat constraints apply? State them in plain prose. Single CLI oracle command ONLY: bash scripts/gate.sh --verify-cli-conformance returning JSON stdout with ok=true, lean_rust_conformance_ok=true, http_logs_ok=true, http_proof_ok=true, cli_checkpoint_ok=true, and lazy_index_ok=true (exit 0). Do NOT emit separate direct cargo or lake oracle entries; scripts/gate.sh runs all checks internally. Preserve all existing gate modes (all, --verify-core-model, --verify-watcher, --verify-adapters) offline with zero new crates.io dependencies (do NOT modify flake.nix, nix/*, Cargo.lock, or .exophial/invariants.ir.json). Keep crates/core-model strictly #![no_std]+alloc and crates/watcher strictly protocol-agnostic (RW-005: zero Armada logic). Deliverables carrying forward the mobymask-v2-watcher-ts + Ponder /v1/logs surface: (1) Executable Lean-vs-Rust differential conformance harness (RW-002): add a small Lean executable target in lean/ (e.g. lean/RustWatcher/Conformance.lean, lean_exe conformance in lean/lakefile.lean) that runs compiled Lean RustWatcher.step over >= 100 deterministic multi-step traces covering extend, mid-block crash-resume, multi-block fork reorgs, duplicates, and gaps and emits canonical JSON trace outputs; add a matching Rust test/binary in crates/watcher (or crates/core-model) that runs the exact same traces through rust_watcher_core_model::step and asserts 100% byte-for-byte state+action equality on every step (failing loud on any divergence). (2) HTTP query server (crates/watcher/src/server.rs, pure std::net::TcpListener + serde_json + rusqlite): GET /health, GET /latest-block, GET /v1/logs?fromBlock=&toBlock=&contract= (Ponder-compatible cursor feed), GET /events?fromBlock=&toBlock=&contract=, GET /proof?blockHash=&kind=&key= (returns verified ProofEnvelope), GET /checkpoint/export, POST /checkpoint/import (verifying snapshot digest and rejecting tampered snapshots with 422), and POST /index-block (lazy on-demand sparse block indexing). (3) CLI binary crates/watcher/src/bin/rust-watcher.rs supporting subcommands: watch-contract, index-block, export-state, import-state, serve (--listen 127.0.0.1:0 printing BOUND_ADDR=..., --db <path>, --mode active|lazy). (4) Integration test crates/watcher/tests/server_cli_e2e.rs exercising the compiled rust-watcher CLI (export-state / import-state round-trip + tampered rejection) and live HTTP endpoints (/health, /latest-block, /v1/logs, /events, /proof, /checkpoint/export, /checkpoint/import, lazy /index-block) backed by real rusqlite WAL storage. (5) Add --verify-cli-conformance to scripts/gate.sh running the Lean-vs-Rust differential conformance check and server_cli_e2e tests and emitting the required flat JSON.\nWhere does this apply? (e.g. gateway route, mobile screen, CLI verb) lean/, crates/watcher/, and scripts/gate.sh\nFor the 'stratum_0' stratum: is this Work (state the acceptance) or Vacuous (state the reason it does not apply)? vacuous: No new vocabulary terms added.\nFor the 'stratum_1' stratum: is this Work (state the acceptance) or Vacuous (state the reason it does not apply)? work: Define typed HTTP response DTOs, CLI commands, and conformance trace schema in lean/ and crates/watcher.\nFor the 'stratum_2' stratum: is this Work (state the acceptance) or Vacuous (state the reason it does not apply)? work: Verify Lean-vs-Rust step equivalence (RW-002), SQLite checkpoint integrity (RW-003), ProofEnvelope serving (RW-004), and protocol agnosticism (RW-005).\nFor the 'stratum_3' stratum: is this Work (state the acceptance) or Vacuous (state the reason it does not apply)? work: Parse HTTP query params, POST bodies, and CLI flags once at the server and CLI boundaries.\nFor the 'stratum_5' stratum: is this Work (state the acceptance) or Vacuous (state the reason it does not apply)? work: Compile lean_exe conformance and rust-watcher CLI/tests cleanly with zero warnings.\nFor the 'stratum_6' stratum: is this Work (state the acceptance) or Vacuous (state the reason it does not apply)? work: Run bash scripts/gate.sh and bash scripts/gate.sh --verify-cli-conformance inside the offline Nix gate.",
+  "restatement": "If a core-model X1 verifies a translation-validation then the core-model X1 reports a result.",
+  "restatement_clauses": [
+    {
+      "id": "g0",
+      "text": "If a core-model X1 verifies a translation-validation then the core-model X1 reports a result."
+    }
+  ],
+  "goal": "If a core-model X1 verifies a translation-validation then the core-model X1 reports a result.",
+  "acceptance_criteria": [
+    "If a core-model X1 verifies a translation-validation then the core-model X1 reports a result. (behavior #1)"
+  ],
+  "request_clauses": [
+    {
+      "id": "c1",
+      "text": "If a core-model X1 verifies a translation-validation then the core-model X1 reports a result. (behavior #1)"
+    }
+  ],
+  "acceptance_tests": [
+    {
+      "description": "If a core-model X1 verifies a translation-validation then the core-model X1 reports a result. (behavior #1)",
+      "max_runs": 1,
+      "proves": "If a core-model X1 verifies a translation-validation then the core-model X1 reports a result. via behavior check #1",
+      "restatement_clause_id": "g0",
+      "then": [
+        {
+          "field": "",
+          "observe": "exit_code",
+          "op": "eq",
+          "value": 0
+        },
+        {
+          "field": "ok",
+          "observe": "stdout_json",
+          "op": "eq",
+          "value": true
+        },
+        {
+          "field": "lean_rust_conformance_ok",
+          "observe": "stdout_json",
+          "op": "eq",
+          "value": true
+        },
+        {
+          "field": "http_logs_ok",
+          "observe": "stdout_json",
+          "op": "eq",
+          "value": true
+        },
+        {
+          "field": "http_proof_ok",
+          "observe": "stdout_json",
+          "op": "eq",
+          "value": true
+        },
+        {
+          "field": "cli_checkpoint_ok",
+          "observe": "stdout_json",
+          "op": "eq",
+          "value": true
+        },
+        {
+          "field": "lazy_index_ok",
+          "observe": "stdout_json",
+          "op": "eq",
+          "value": true
+        }
+      ],
+      "timeout_seconds": 300,
+      "type": "behavior",
+      "when": {
+        "args": [
+          "--verify-cli-conformance"
+        ],
+        "interpreter": "bash",
+        "script": "scripts/gate.sh",
+        "stdin": ""
+      },
+      "clause_id": "c1"
+    }
+  ],
+  "phase_dispositions": [
+    {
+      "form": "vacuous",
+      "phase": "stratum_0",
+      "reason": "No new vocabulary terms added."
+    },
+    {
+      "acceptance": "Define typed HTTP response DTOs, CLI commands, and conformance trace schema in lean/ and crates/watcher.",
+      "form": "work",
+      "phase": "stratum_1"
+    },
+    {
+      "acceptance": "Verify Lean-vs-Rust step equivalence (RW-002), SQLite checkpoint integrity (RW-003), ProofEnvelope serving (RW-004), and protocol agnosticism (RW-005).",
+      "form": "work",
+      "phase": "stratum_2"
+    },
+    {
+      "acceptance": "Parse HTTP query params, POST bodies, and CLI flags once at the server and CLI boundaries.",
+      "form": "work",
+      "phase": "stratum_3"
+    },
+    {
+      "acceptance": "Compile lean_exe conformance and rust-watcher CLI/tests cleanly with zero warnings.",
+      "form": "work",
+      "phase": "stratum_5"
+    },
+    {
+      "acceptance": "Run bash scripts/gate.sh and bash scripts/gate.sh --verify-cli-conformance inside the offline Nix gate.",
+      "form": "work",
+      "phase": "stratum_6"
+    }
+  ],
+  "invariant_ids": [
+    "RW-000",
+    "RW-002",
+    "RW-003",
+    "RW-004",
+    "RW-005"
+  ]
+}
