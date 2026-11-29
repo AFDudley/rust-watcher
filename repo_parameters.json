@@ -4,8 +4,20 @@
   "pebble_tracker_prefixes": {
     "root": "rus-"
   },
-  "commit_trailer_categories": ["hygiene", "refactor", "docs", "infrastructure", "pebble-filing"],
-  "environment_command": ["cargo", "fetch", "--locked"],
-  "gate_commands": {},
+  "commit_trailer_categories": [
+    "hygiene",
+    "refactor",
+    "docs",
+    "infrastructure",
+    "pebble-filing"
+  ],
+  "environment_command": [
+    "bash",
+    "-c",
+    "true"
+  ],
+  "gate_commands": {
+    "rust": "bash scripts/gate.sh"
+  },
   "deploy_surfaces": {}
 }
