@@ -239,6 +239,52 @@ run_verify_adapters() {
   return "$overall"
 }
 
+# --- Stratum 6 (pebble rus-ca2): CLI/HTTP + Lean-vs-Rust conformance gate --------
+# Same per-name-exact-match, false-open-proof pattern as
+# `run_watcher_test`/`run_adapter_test` above, generalized over which
+# `--test` file the name lives in: `lean_rust_conformance_ok` lives in
+# `tests/lean_conformance_e2e.rs` (RW-002, drives a real `lake build/exe`),
+# the other four live in `tests/server_cli_e2e.rs` (the compiled
+# `rust-watcher` CLI + its HTTP server, RW-003/RW-004).
+run_conformance_named_test() {
+  local test_file="$1" name="$2"
+  local out
+  local status=0
+  out="$(cargo test -p rust-watcher --offline --test "$test_file" -- --exact "$name" 2>&1)" || status=$?
+  echo "$out" >&2
+  if [ "$status" -ne 0 ]; then
+    return 1
+  fi
+  if ! grep -qE "^test ${name} \.\.\. ok\$" <<<"$out"; then
+    echo "cli-conformance gate: expected test '${name}' (in ${test_file}) to run and report ok, but it did not" >&2
+    return 1
+  fi
+  return 0
+}
+
+run_verify_cli_conformance() {
+  local lean_rust_conformance_ok=true http_logs_ok=true http_proof_ok=true
+  local cli_checkpoint_ok=true lazy_index_ok=true
+
+  run_conformance_named_test lean_conformance_e2e lean_rust_conformance_ok || lean_rust_conformance_ok=false
+  run_conformance_named_test server_cli_e2e http_logs_ok || http_logs_ok=false
+  run_conformance_named_test server_cli_e2e http_proof_ok || http_proof_ok=false
+  run_conformance_named_test server_cli_e2e cli_checkpoint_ok || cli_checkpoint_ok=false
+  run_conformance_named_test server_cli_e2e lazy_index_ok || lazy_index_ok=false
+
+  [ "$lean_rust_conformance_ok" = true ] && [ "$http_logs_ok" = true ] && [ "$http_proof_ok" = true ] \
+    && [ "$cli_checkpoint_ok" = true ] && [ "$lazy_index_ok" = true ]
+  local overall=$?
+
+  CLI_CONFORMANCE_OK=$([ "$overall" -eq 0 ] && echo true || echo false)
+  LEAN_RUST_CONFORMANCE_OK=$lean_rust_conformance_ok
+  HTTP_LOGS_OK=$http_logs_ok
+  HTTP_PROOF_OK=$http_proof_ok
+  CLI_CHECKPOINT_OK=$cli_checkpoint_ok
+  LAZY_INDEX_OK=$lazy_index_ok
+  return "$overall"
+}
+
 run_all_checks() {
   local purity_ok=true lean_ok=true no_sorry_ok=true emitter_ok=true
   local mutation_ok=true cargo_ok=true invariant_ok=true
@@ -294,6 +340,13 @@ case "$MODE" in
     run_verify_adapters || status=$?
     printf '{"ok":%s,"rusqlite_ok":%s,"mpt_proof_ok":%s,"rpc_chunking_ok":%s,"rpc_reorg_ok":%s}\n' \
       "$ADAPTERS_OK" "$RUSQLITE_OK" "$MPT_PROOF_OK" "$RPC_CHUNKING_OK" "$RPC_REORG_OK"
+    exit "$status"
+    ;;
+  --verify-cli-conformance)
+    status=0
+    run_verify_cli_conformance || status=$?
+    printf '{"ok":%s,"lean_rust_conformance_ok":%s,"http_logs_ok":%s,"http_proof_ok":%s,"cli_checkpoint_ok":%s,"lazy_index_ok":%s}\n' \
+      "$CLI_CONFORMANCE_OK" "$LEAN_RUST_CONFORMANCE_OK" "$HTTP_LOGS_OK" "$HTTP_PROOF_OK" "$CLI_CHECKPOINT_OK" "$LAZY_INDEX_OK"
     exit "$status"
     ;;
   *)

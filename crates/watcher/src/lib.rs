@@ -19,14 +19,17 @@
 //! - [`engine`]: `WatcherEngine`, the read -> pure `step` -> write sandwich.
 #![forbid(unsafe_code)]
 
+pub mod dto;
 pub mod engine;
 pub mod rpc;
+pub mod server;
 pub mod sqlite;
 pub mod store;
 pub mod traits;
 pub mod types;
 
 pub use engine::{EngineError, WatcherEngine};
+pub use server::{serve, serve_forever, IndexMode, ServerState};
 pub use sqlite::{SqliteError, SqliteWatcherStore};
 pub use store::{InMemoryError, InMemoryWatcherStore};
 pub use traits::{BlockSource, ContractWatcher, ContractWatcherOutput, WatcherStore};

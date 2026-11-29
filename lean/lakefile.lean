@@ -7,3 +7,6 @@ package «rust_watcher» where
 @[default_target]
 lean_lib «RustWatcher» where
   roots := #[`RustWatcher]
+
+lean_exe «conformance» where
+  root := `RustWatcher.Conformance
