@@ -1,0 +1,116 @@
+{
+  "id": "derived-rus-27d",
+  "original_statement": "What must hold? State the invariant or expectation this concerns. If a contract-watcher processes a proof-envelope then the contract-watcher reports a result.\nWhat holds now? Describe the current, observed state. No adapter verification output exists for native database persistence, cryptographic proof checking, chunked event retrieval, or live fork rollback.\nHow do you see it? Describe exactly how to observe this for yourself \u2014 the steps to reproduce, or how you would demo it. The adapter verification output reports ok equal to true, rusqlite_ok equal to true, mpt_proof_ok equal to true, rpc_chunking_ok equal to true, and rpc_reorg_ok equal to true.\nWhat constraints apply? State them in plain prose. Single CLI oracle command ONLY: bash scripts/gate.sh --verify-adapters returning JSON stdout with ok=true, rusqlite_ok=true, mpt_proof_ok=true, rpc_chunking_ok=true, and rpc_reorg_ok=true (exit 0). Do NOT emit separate direct cargo or lake oracle entries; scripts/gate.sh runs all checks internally. Preserve all existing gate modes (all, --verify-core-model, --verify-watcher) passing offline. CRITICAL env_change_e2e RULE: make TWO separate commits on the worker branch \u2014 Commit 1 MUST touch ONLY nix/gate.nix (and flake.nix if needed; NO non-Nix files in Commit 1); Commit 2 adds the Cargo dependencies, Cargo.lock, Rust code, tests, and scripts/gate.sh updates. Commit 1 Nix wiring: in nix/gate.nix add cargoVendor = pkgs.rustPlatform.importCargoLock { lockFile = \"${gateSrc}/Cargo.lock\"; }; and cargoVendorLayer placing /gate-cargo/config.toml pointing [source.crates-io] replace-with='vendored-sources' and [source.vendored-sources] directory = \"${cargoVendor}\"; add pkgs.sqlite.dev (and pkgs.sqlite.out) to baseToolsEnv / PKG_CONFIG_PATH and nixLdLibs so rusqlite links cleanly against system libsqlite3 without building bundled C; set CARGO_HOME=/gate-cargo and PKG_CONFIG_PATH in image config.Env. Note: Commit 1 must work on the parent tree's existing empty Cargo.lock too (verified: importCargoLock handles empty Cargo.lock cleanly). Commit 2 deliverables (keep crates/core-model strictly zero-dependency #![no_std]+alloc and protocol-agnostic per RW-005; zero Armada logic): (1) Add real audited crates to crates/watcher/Cargo.toml + regenerate Cargo.lock: rusqlite, serde (derive), serde_json, sha2, hex, alloy-primitives, alloy-rlp, alloy-trie (pinned versions compatible with Rust 1.86.0 / nixpkgs ac62194c \u2014 verify cargo test compiles cleanly!). (2) Replace sqlite3 subprocess shelling in crates/watcher/src/sqlite.rs with real rusqlite::Connection (PRAGMA foreign_keys = ON, PRAGMA journal_mode = WAL, parameterized SQL, atomic transactions, ON DELETE CASCADE reorg rollback, checkpoint export/import). (3) Upgrade ProofEnvelope verification in crates/watcher/src/ using real alloy-primitives keccak256 + alloy-rlp + alloy-trie::proof::verify_proof (real Ethereum Merkle-Patricia Trie proof verification against a state/receipt root, rejecting tampered values/keys/roots/nodes) and sha2::Sha256 for checkpoint digests (delete placeholder hand-rolled digest in digest.rs). (4) Add crates/watcher/src/rpc.rs implementing JsonRpcBlockSource (BlockSource over HTTP/1.1 JSON-RPC 2.0 using std::net::TcpStream + serde_json): eth_blockNumber, eth_getBlockByNumber, automatic chunked eth_getLogs splitting ranges > max_block_range (e.g. 50000 for Sepolia RPC caps), and eth_getProof returning ProofEnvelope. (5) Add crates/watcher/tests/rpc_mpt_e2e.rs driving WatcherEngine + real rusqlite SqliteWatcherStore against a real loopback TCP HTTP JSON-RPC server covering chunked eth_getLogs, real MPT proof verification (valid + tampered rejection), and live fork reorg cascading derived rows in SQLite. (6) Add --verify-adapters handler to scripts/gate.sh.\nWhere does this apply? (e.g. gateway route, mobile screen, CLI verb) nix/gate.nix, Cargo.lock, crates/watcher/, and scripts/gate.sh\nFor the 'stratum_0' stratum: is this Work (state the acceptance) or Vacuous (state the reason it does not apply)? vacuous: No new vocabulary terms added.\nFor the 'stratum_1' stratum: is this Work (state the acceptance) or Vacuous (state the reason it does not apply)? work: Define typed JSON-RPC config, MPT proof verification types, and rusqlite store bindings in crates/watcher.\nFor the 'stratum_2' stratum: is this Work (state the acceptance) or Vacuous (state the reason it does not apply)? work: Enforce RW-003 rusqlite WAL+ON DELETE CASCADE and RW-004 real Ethereum MPT proof verification while preserving RW-005 protocol agnosticism.\nFor the 'stratum_3' stratum: is this Work (state the acceptance) or Vacuous (state the reason it does not apply)? work: Parse JSON-RPC responses and RLP/MPT proof nodes once at the rpc.rs and mpt boundary.\nFor the 'stratum_5' stratum: is this Work (state the acceptance) or Vacuous (state the reason it does not apply)? work: Compile crates/watcher and crates/core-model under #![forbid(unsafe_code)] with zero warnings.\nFor the 'stratum_6' stratum: is this Work (state the acceptance) or Vacuous (state the reason it does not apply)? work: Run bash scripts/gate.sh and bash scripts/gate.sh --verify-adapters inside the offline Nix gate confirming rusqlite, MPT proofs, chunked RPC, and reorg cascade.",
+  "restatement": "If a contract-watcher X1 processes a proof-envelope then the contract-watcher X1 reports a result.",
+  "restatement_clauses": [
+    {
+      "id": "g0",
+      "text": "If a contract-watcher X1 processes a proof-envelope then the contract-watcher X1 reports a result."
+    }
+  ],
+  "goal": "If a contract-watcher X1 processes a proof-envelope then the contract-watcher X1 reports a result.",
+  "acceptance_criteria": [
+    "If a contract-watcher X1 processes a proof-envelope then the contract-watcher X1 reports a result. (behavior #1)"
+  ],
+  "request_clauses": [
+    {
+      "id": "c1",
+      "text": "If a contract-watcher X1 processes a proof-envelope then the contract-watcher X1 reports a result. (behavior #1)"
+    }
+  ],
+  "acceptance_tests": [
+    {
+      "description": "If a contract-watcher X1 processes a proof-envelope then the contract-watcher X1 reports a result. (behavior #1)",
+      "max_runs": 1,
+      "proves": "If a contract-watcher X1 processes a proof-envelope then the contract-watcher X1 reports a result. via behavior check #1",
+      "restatement_clause_id": "g0",
+      "then": [
+        {
+          "field": "",
+          "observe": "exit_code",
+          "op": "eq",
+          "value": 0
+        },
+        {
+          "field": "ok",
+          "observe": "stdout_json",
+          "op": "eq",
+          "value": true
+        },
+        {
+          "field": "rusqlite_ok",
+          "observe": "stdout_json",
+          "op": "eq",
+          "value": true
+        },
+        {
+          "field": "mpt_proof_ok",
+          "observe": "stdout_json",
+          "op": "eq",
+          "value": true
+        },
+        {
+          "field": "rpc_chunking_ok",
+          "observe": "stdout_json",
+          "op": "eq",
+          "value": true
+        },
+        {
+          "field": "rpc_reorg_ok",
+          "observe": "stdout_json",
+          "op": "eq",
+          "value": true
+        }
+      ],
+      "timeout_seconds": 120,
+      "type": "behavior",
+      "when": {
+        "args": [
+          "--verify-adapters"
+        ],
+        "interpreter": "bash",
+        "script": "scripts/gate.sh",
+        "stdin": ""
+      },
+      "clause_id": "c1"
+    }
+  ],
+  "phase_dispositions": [
+    {
+      "form": "vacuous",
+      "phase": "stratum_0",
+      "reason": "No new vocabulary terms added."
+    },
+    {
+      "acceptance": "Define typed JSON-RPC config, MPT proof verification types, and rusqlite store bindings in crates/watcher.",
+      "form": "work",
+      "phase": "stratum_1"
+    },
+    {
+      "acceptance": "Enforce RW-003 rusqlite WAL+ON DELETE CASCADE and RW-004 real Ethereum MPT proof verification while preserving RW-005 protocol agnosticism.",
+      "form": "work",
+      "phase": "stratum_2"
+    },
+    {
+      "acceptance": "Parse JSON-RPC responses and RLP/MPT proof nodes once at the rpc.rs and mpt boundary.",
+      "form": "work",
+      "phase": "stratum_3"
+    },
+    {
+      "acceptance": "Compile crates/watcher and crates/core-model under #![forbid(unsafe_code)] with zero warnings.",
+      "form": "work",
+      "phase": "stratum_5"
+    },
+    {
+      "acceptance": "Run bash scripts/gate.sh and bash scripts/gate.sh --verify-adapters inside the offline Nix gate confirming rusqlite, MPT proofs, chunked RPC, and reorg cascade.",
+      "form": "work",
+      "phase": "stratum_6"
+    }
+  ],
+  "invariant_ids": [
+    "RW-001",
+    "RW-003",
+    "RW-004",
+    "RW-005"
+  ]
+}
