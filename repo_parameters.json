@@ -1,0 +1,11 @@
+{
+  "git_remote": "origin",
+  "subtrees": [],
+  "pebble_tracker_prefixes": {
+    "root": "rus-"
+  },
+  "commit_trailer_categories": ["hygiene", "refactor", "docs", "infrastructure", "pebble-filing"],
+  "environment_command": ["cargo", "fetch", "--locked"],
+  "gate_commands": {},
+  "deploy_surfaces": {}
+}

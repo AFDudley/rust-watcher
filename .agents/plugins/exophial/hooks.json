@@ -1,0 +1,56 @@
+{
+  "exophial-guards": {
+    "PreToolUse": [
+      {
+        "matcher": "run_command|write_file|edit_file|write_to_file|replace_file_content|multi_replace_file_content|invoke_subagent|mcp__plugin_playwright_playwright__.*",
+        "hooks": [
+          {
+            "type": "command",
+            "command": "[ \"$EXOPHIAL_WORKER\" = \"1\" ] && exit 0; exophial hook agy-bridge --event pre-tool-use",
+            "timeout": 5
+          }
+        ]
+      }
+    ],
+    "PostToolUse": [
+      {
+        "matcher": "write_file|edit_file|write_to_file|replace_file_content|multi_replace_file_content",
+        "hooks": [
+          {
+            "type": "command",
+            "command": "[ \"$EXOPHIAL_WORKER\" = \"1\" ] && exit 0; exophial hook agy-bridge --event post-tool-use",
+            "timeout": 5
+          }
+        ]
+      }
+    ],
+    "SessionStart": [
+      {
+        "type": "command",
+        "command": "[ \"$EXOPHIAL_WORKER\" = \"1\" ] && exit 0; exophial hook agy-bridge --event session-start",
+        "timeout": 10
+      }
+    ],
+    "PreInvocation": [
+      {
+        "type": "command",
+        "command": "[ \"$EXOPHIAL_WORKER\" = \"1\" ] && exit 0; exophial hook agy-bridge --event pre-invocation",
+        "timeout": 5
+      }
+    ],
+    "PostInvocation": [
+      {
+        "type": "command",
+        "command": "[ \"$EXOPHIAL_WORKER\" = \"1\" ] && exit 0; exophial hook agy-bridge --event post-invocation",
+        "timeout": 10
+      }
+    ],
+    "Stop": [
+      {
+        "type": "command",
+        "command": "[ \"$EXOPHIAL_WORKER\" = \"1\" ] && exit 0; exophial hook agy-bridge --event stop",
+        "timeout": 10
+      }
+    ]
+  }
+}

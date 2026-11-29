@@ -1,0 +1,10 @@
+{
+  "mcpServers": {
+    "exophial": {
+      "command": "exophial",
+      "args": [
+        "mcp-server"
+      ]
+    }
+  }
+}
