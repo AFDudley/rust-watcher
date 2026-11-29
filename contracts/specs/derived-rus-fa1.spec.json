@@ -1,0 +1,127 @@
+{
+  "id": "derived-rus-fa1",
+  "original_statement": "What must hold? State the invariant or expectation this concerns. If a reorg-cursor validates a block-progress then the reorg-cursor reports a result.\nWhat holds now? Describe the current, observed state. The Lean specification and Rust core-model only contain a placeholder boot state with no BlockProgress model, no ReorgCursor transition machine, no Lean-to-Rust emitter, and no mutation or tour gates.\nHow do you see it? Describe exactly how to observe this for yourself \u2014 the steps to reproduce, or how you would demo it. The core-model verification output reports ok equal to true, purity_ok equal to true, lean_ok equal to true, no_sorry_ok equal to true, emitter_ok equal to true, mutation_ok equal to true, and cargo_ok equal to true as JSON.\nWhat constraints apply? State them in plain prose. Single oracle CLI command ONLY: bash scripts/gate.sh --verify-core-model returning JSON stdout with ok=true, purity_ok=true, lean_ok=true, no_sorry_ok=true, emitter_ok=true, mutation_ok=true, and cargo_ok=true (exit 0). Do NOT emit separate direct cargo or lake oracle entries; scripts/gate.sh runs all Lean and Rust checks internally. Preserve default bash scripts/gate.sh so the commit-boundary gate passes cleanly offline (zero network calls, zero new crates.io deps, do NOT modify flake.nix, nix/*, or .exophial/invariants.ir.json). Follow docs/process.md Strata 0-6 strictly: (1) Stratum 1 (lean/RustWatcher/Spec/Types.lean): closed algebraic types BlockHash (UInt64 or fixed wrapper), BlockHeader {hash, parentHash, number, timestamp}, BlockProgress {hash, parentHash, number, numEvents, lastProcessedEventIndex, isComplete, isPruned}, CursorState (empty | synced head | midBlock head nextEventIndex), WatcherAction (extend | resumeEvent | rollbackAndExtend depth | noopDuplicate | rejectGap), and StepResult. (2) Stratum 2 (lean/RustWatcher/Spec/Invariant.lean \u2014 static gate MUST verify Invariant.lean does NOT import Machine.lean): define single machineInvariant over a canonical BlockProgress chain (strictly monotonic block numbers, every entry's parentHash equals its predecessor's hash, lastProcessedEventIndex <= numEvents, isComplete iff lastProcessedEventIndex == numEvents) plus machinePrecondition and machinePostcondition. (3) Stratum 4-5 (lean/RustWatcher/Spec/Machine.lean + lean/RustWatcher/Spec/Theorems.lean): total pure step function handling canonical extension, intra-block event advance/crash-resume, fork reorg rollback to common ancestor cascading orphaned blocks cleanly, duplicate block idempotency, and out-of-range gap rejection; prove machineInvariant preservation across every Step constructor AND prove reachability ('can happen') theorems for extend, midBlock resume, and fork reorg rollback with ZERO sorry and clean #print axioms. (4) Lean->Rust emitter (scripts/emit_rust.py or Lean executable) deterministically generating crates/core-model/src/generated.rs (#![no_std]+alloc, #![forbid(unsafe_code)], exhaustive match, zero ambient clock/RNG/IO) from the Lean Spec plus a drift check (--check) proving generated.rs matches the Lean source byte-for-byte. (5) Comprehensive Rust unit + deterministic property tests (including generator-validity properties per Stratum 8.2) in crates/core-model/src/lib.rs verifying extend, mid-block crash-resume with zero duplicate/skipped events, multi-block fork reorg rollback, and computed minimal transition tour coverage. (6) Update scripts/gate.sh to implement all 3 gate kinds with flat stdout_json: static checks (core_purity, Invariant.lean imports no Machine.lean, NoSorry check confirming zero sorryAx, emitter --check zero drift), Stratum 5 mutation gate (copy crates/core-model to a temp dir, inject an unhandled WatcherAction::MutatedSentinel variant, assert rust compilation fails with non-exhaustive pattern error), and execution gate (Lean build + offline Rust unit/property suite).\nWhere does this apply? (e.g. gateway route, mobile screen, CLI verb) lean/, crates/core-model/, scripts/emit_rust.py, and scripts/gate.sh\nFor the 'stratum_0' stratum: is this Work (state the acceptance) or Vacuous (state the reason it does not apply)? vacuous: All domain terms (block-progress, reorg-cursor, core-model) are already declared in glossary.md and .exophial/lkb/.\nFor the 'stratum_1' stratum: is this Work (state the acceptance) or Vacuous (state the reason it does not apply)? work: Define closed Lean and #![no_std] Rust state space for BlockHeader, BlockProgress, CursorState, and WatcherAction.\nFor the 'stratum_2' stratum: is this Work (state the acceptance) or Vacuous (state the reason it does not apply)? work: Define machineInvariant in lean/RustWatcher/Spec/Invariant.lean without importing Machine.lean and prove preservation with zero sorry.\nFor the 'stratum_3' stratum: is this Work (state the acceptance) or Vacuous (state the reason it does not apply)? work: Enforce pure #![no_std]+alloc boundary in crates/core-model with static purity and emitter drift checks.\nFor the 'stratum_5' stratum: is this Work (state the acceptance) or Vacuous (state the reason it does not apply)? work: Enforce exhaustive match via Lean autoImplicit=false and Stratum 5 Rust mutation gate.\nFor the 'stratum_6' stratum: is this Work (state the acceptance) or Vacuous (state the reason it does not apply)? work: Run bash scripts/gate.sh and bash scripts/gate.sh --verify-core-model end to end confirming all checks and tour properties pass.",
+  "restatement": "If a reorg-cursor X1 validates a block-progress then the reorg-cursor X1 reports a result.",
+  "restatement_clauses": [
+    {
+      "id": "g0",
+      "text": "If a reorg-cursor X1 validates a block-progress then the reorg-cursor X1 reports a result."
+    }
+  ],
+  "goal": "If a reorg-cursor X1 validates a block-progress then the reorg-cursor X1 reports a result.",
+  "acceptance_criteria": [
+    "If a reorg-cursor X1 validates a block-progress then the reorg-cursor X1 reports a result. (behavior #1)"
+  ],
+  "request_clauses": [
+    {
+      "id": "c1",
+      "text": "If a reorg-cursor X1 validates a block-progress then the reorg-cursor X1 reports a result. (behavior #1)"
+    }
+  ],
+  "acceptance_tests": [
+    {
+      "description": "If a reorg-cursor X1 validates a block-progress then the reorg-cursor X1 reports a result. (behavior #1)",
+      "max_runs": 1,
+      "proves": "If a reorg-cursor X1 validates a block-progress then the reorg-cursor X1 reports a result. via behavior check #1",
+      "restatement_clause_id": "g0",
+      "then": [
+        {
+          "field": "",
+          "observe": "exit_code",
+          "op": "eq",
+          "value": 0
+        },
+        {
+          "field": "ok",
+          "observe": "stdout_json",
+          "op": "eq",
+          "value": true
+        },
+        {
+          "field": "purity_ok",
+          "observe": "stdout_json",
+          "op": "eq",
+          "value": true
+        },
+        {
+          "field": "lean_ok",
+          "observe": "stdout_json",
+          "op": "eq",
+          "value": true
+        },
+        {
+          "field": "no_sorry_ok",
+          "observe": "stdout_json",
+          "op": "eq",
+          "value": true
+        },
+        {
+          "field": "emitter_ok",
+          "observe": "stdout_json",
+          "op": "eq",
+          "value": true
+        },
+        {
+          "field": "mutation_ok",
+          "observe": "stdout_json",
+          "op": "eq",
+          "value": true
+        },
+        {
+          "field": "cargo_ok",
+          "observe": "stdout_json",
+          "op": "eq",
+          "value": true
+        }
+      ],
+      "timeout_seconds": 600,
+      "type": "behavior",
+      "when": {
+        "args": [
+          "--verify-core-model"
+        ],
+        "interpreter": "bash",
+        "script": "scripts/gate.sh",
+        "stdin": ""
+      },
+      "clause_id": "c1"
+    }
+  ],
+  "phase_dispositions": [
+    {
+      "form": "vacuous",
+      "phase": "stratum_0",
+      "reason": "All domain terms (block-progress, reorg-cursor, core-model) are already declared in glossary.md and .exophial/lkb/."
+    },
+    {
+      "acceptance": "Define closed Lean and #![no_std] Rust state space for BlockHeader, BlockProgress, CursorState, and WatcherAction.",
+      "form": "work",
+      "phase": "stratum_1"
+    },
+    {
+      "acceptance": "Define machineInvariant in lean/RustWatcher/Spec/Invariant.lean without importing Machine.lean and prove preservation with zero sorry.",
+      "form": "work",
+      "phase": "stratum_2"
+    },
+    {
+      "acceptance": "Enforce pure #![no_std]+alloc boundary in crates/core-model with static purity and emitter drift checks.",
+      "form": "work",
+      "phase": "stratum_3"
+    },
+    {
+      "acceptance": "Enforce exhaustive match via Lean autoImplicit=false and Stratum 5 Rust mutation gate.",
+      "form": "work",
+      "phase": "stratum_5"
+    },
+    {
+      "acceptance": "Run bash scripts/gate.sh and bash scripts/gate.sh --verify-core-model end to end confirming all checks and tour properties pass.",
+      "form": "work",
+      "phase": "stratum_6"
+    }
+  ],
+  "invariant_ids": [
+    "RW-000",
+    "RW-001",
+    "RW-002"
+  ]
+}
