@@ -1,9 +1,37 @@
+//! `crates/watcher`: the imperative shell around `rust_watcher_core_model`'s
+//! pure `reorg-cursor` state machine (glossary.md). Everything here is
+//! protocol-agnostic (RW-005) — the only chain-specific decision anywhere
+//! upstream is `rust_watcher_core_model::step` itself, which this crate
+//! calls but never reimplements.
+//!
+//! - [`types`]: `WatchedContract`, `IndexedEvent`, `ProofEnvelope` (RW-004),
+//!   `CheckpointSnapshot` (RW-003).
+//! - [`traits`]: `BlockSource`, `ContractWatcher`, `WatcherStore`.
+//! - [`store`] / [`sqlite`]: `InMemoryWatcherStore` and `SqliteWatcherStore`
+//!   (the real `ON DELETE CASCADE` store, shelled out to the `sqlite3`
+//!   binary — RW-003).
+//! - [`engine`]: `WatcherEngine`, the read -> pure `step` -> write sandwich.
 #![forbid(unsafe_code)]
 
-pub use rust_watcher_core_model::{
-    action_label, cursor_of, step, BlockHash, BlockHeader, BlockProgress, CursorState,
-    StepResult, WatcherAction, WatcherRequest,
+mod digest;
+pub mod engine;
+pub mod sqlite;
+pub mod store;
+pub mod traits;
+pub mod types;
+
+pub use engine::{EngineError, WatcherEngine};
+pub use sqlite::{SqliteError, SqliteWatcherStore};
+pub use store::{InMemoryError, InMemoryWatcherStore};
+pub use traits::{BlockSource, ContractWatcher, ContractWatcherOutput, WatcherStore};
+pub use types::{
+    ActionIntent, BlockHash, BlockHeader, BlockProgress, CheckpointSnapshot, IndexedEvent, ProofEnvelope, ProofKind,
+    StateEntry, WatchedContract,
 };
+
+// Re-exported for callers that still want direct access to the pure
+// core-model primitives alongside the shell built on top of them.
+pub use rust_watcher_core_model::{action_label, cursor_of, step, CursorState, StepResult, WatcherAction, WatcherRequest};
 
 #[cfg(test)]
 mod tests {
@@ -19,9 +47,6 @@ mod tests {
         };
         let result = step(&[], &WatcherRequest::IncomingHeader { header, num_events: 0 });
         assert_eq!(result.action, WatcherAction::Extend);
-        assert!(matches!(
-            super::cursor_of(&result.chain),
-            CursorState::Synced { .. }
-        ));
+        assert!(matches!(super::cursor_of(&result.chain), CursorState::Synced { .. }));
     }
 }

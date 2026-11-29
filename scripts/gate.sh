@@ -149,6 +149,55 @@ _run_mutation_gate_body() {
   return 0
 }
 
+# --- Stratum 6 (pebble rus-319): watcher-shell E2E gate --------------------------
+# Each named test in crates/watcher/tests/watcher_e2e.rs is run individually
+# by exact name so a single flat JSON flag can report its own pass/fail.
+# `cargo test -- --exact <name>` exits 0 and prints "0 tests" when <name>
+# does not exist or was filtered to nothing — a judge that only checked the
+# exit code would fail open on a renamed/deleted test, so this additionally
+# greps the output for the literal "test <name> ... ok" line cargo prints
+# only when that exact test actually ran and passed.
+run_watcher_test() {
+  local name="$1"
+  local out
+  local status=0
+  out="$(cargo test -p rust-watcher --offline --test watcher_e2e -- --exact "$name" 2>&1)" || status=$?
+  echo "$out" >&2
+  if [ "$status" -ne 0 ]; then
+    return 1
+  fi
+  if ! grep -qE "^test ${name} \.\.\. ok\$" <<<"$out"; then
+    echo "watcher gate: expected test '${name}' to run and report ok, but it did not" >&2
+    return 1
+  fi
+  return 0
+}
+
+run_verify_watcher() {
+  local extend_ok=true crash_resume_ok=true reorg_cascade_ok=true
+  local proof_envelope_ok=true checkpoint_ok=true sqlite_cascade_ok=true
+
+  run_watcher_test extend_ok || extend_ok=false
+  run_watcher_test crash_resume_ok || crash_resume_ok=false
+  run_watcher_test reorg_cascade_ok || reorg_cascade_ok=false
+  run_watcher_test proof_envelope_ok || proof_envelope_ok=false
+  run_watcher_test checkpoint_ok || checkpoint_ok=false
+  run_watcher_test sqlite_cascade_ok || sqlite_cascade_ok=false
+
+  [ "$extend_ok" = true ] && [ "$crash_resume_ok" = true ] && [ "$reorg_cascade_ok" = true ] \
+    && [ "$proof_envelope_ok" = true ] && [ "$checkpoint_ok" = true ] && [ "$sqlite_cascade_ok" = true ]
+  local overall=$?
+
+  WATCHER_OK=$([ "$overall" -eq 0 ] && echo true || echo false)
+  EXTEND_OK=$extend_ok
+  CRASH_RESUME_OK=$crash_resume_ok
+  REORG_CASCADE_OK=$reorg_cascade_ok
+  PROOF_ENVELOPE_OK=$proof_envelope_ok
+  CHECKPOINT_OK=$checkpoint_ok
+  SQLITE_CASCADE_OK=$sqlite_cascade_ok
+  return "$overall"
+}
+
 run_all_checks() {
   local purity_ok=true lean_ok=true no_sorry_ok=true emitter_ok=true
   local mutation_ok=true cargo_ok=true invariant_ok=true
@@ -190,6 +239,13 @@ case "$MODE" in
     run_all_checks || status=$?
     printf '{"ok":%s,"purity_ok":%s,"lean_ok":%s,"no_sorry_ok":%s,"emitter_ok":%s,"mutation_ok":%s,"cargo_ok":%s}\n' \
       "$OK" "$PURITY_OK" "$LEAN_OK" "$NO_SORRY_OK" "$EMITTER_OK" "$MUTATION_OK" "$CARGO_OK"
+    exit "$status"
+    ;;
+  --verify-watcher)
+    status=0
+    run_verify_watcher || status=$?
+    printf '{"ok":%s,"extend_ok":%s,"crash_resume_ok":%s,"reorg_cascade_ok":%s,"proof_envelope_ok":%s,"checkpoint_ok":%s,"sqlite_cascade_ok":%s}\n' \
+      "$WATCHER_OK" "$EXTEND_OK" "$CRASH_RESUME_OK" "$REORG_CASCADE_OK" "$PROOF_ENVELOPE_OK" "$CHECKPOINT_OK" "$SQLITE_CASCADE_OK"
     exit "$status"
     ;;
   *)
