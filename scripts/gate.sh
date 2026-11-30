@@ -126,8 +126,21 @@ _run_mutation_gate_body() {
 
   cp -r Cargo.toml Cargo.lock crates "$tmp/"
 
-  sed -i '/^pub enum WatcherAction {$/a\    MutatedSentinel,' \
-    "$tmp/crates/core-model/src/generated.rs"
+  python3 -c '
+import sys
+
+path = sys.argv[1]
+marker = "pub enum WatcherAction {\n"
+with open(path, encoding="utf-8") as f:
+    text = f.read()
+idx = text.find(marker)
+if idx == -1:
+    sys.exit(1)
+insert_at = idx + len(marker)
+text = text[:insert_at] + "    MutatedSentinel,\n" + text[insert_at:]
+with open(path, "w", encoding="utf-8") as f:
+    f.write(text)
+' "$tmp/crates/core-model/src/generated.rs"
   if ! grep -q MutatedSentinel "$tmp/crates/core-model/src/generated.rs"; then
     echo "mutation gate: failed to inject MutatedSentinel variant" >&2
     return 1
@@ -353,6 +366,40 @@ run_all_checks() {
   EMITTER_OK=$emitter_ok
   MUTATION_OK=$mutation_ok
   CARGO_OK=$cargo_ok
+  return "$overall"
+}
+
+# --- (pebble rus-ee5): portable gate verification --------------------------------
+# scripts/gate.sh must run identically on Linux and BSD/macOS, which do not
+# share GNU sed's in-place-edit flag syntax (`_run_mutation_gate_body` used
+# to inject `MutatedSentinel` by running sed with that flag and an `a\`
+# append command, invalid under BSD sed). The mutation gate now does that
+# injection in portable python3 (above); this check is the regression guard
+# that no such sed invocation creeps back into this file. The needle is
+# built from two literals at runtime, not written as one contiguous string
+# here, so this check (and this comment) do not trip themselves.
+check_no_gnu_sed_in_gate() {
+  local needle="sed"
+  needle="${needle} -i"
+  if grep -qF -- "$needle" scripts/gate.sh; then
+    echo "scripts/gate.sh must not invoke GNU sed's in-place-edit flag" >&2
+    return 1
+  fi
+  return 0
+}
+
+run_verify_portable_gate() {
+  local no_gnu_sed_ok=true
+  check_no_gnu_sed_in_gate || no_gnu_sed_ok=false
+
+  local checks_status=0
+  run_all_checks || checks_status=$?
+
+  [ "$no_gnu_sed_ok" = true ] && [ "$checks_status" -eq 0 ]
+  local overall=$?
+
+  NO_GNU_SED_IN_GATE_OK=$no_gnu_sed_ok
+  PORTABLE_GATE_OK=$([ "$overall" -eq 0 ] && echo true || echo false)
   return "$overall"
 }
 
@@ -722,6 +769,13 @@ case "$MODE" in
     run_verify_portable_sockets || status=$?
     printf '{"ok":%s,"accepted_streams_blocking_ok":%s,"rpc_reorg_ok":%s}\n' \
       "$PORTABLE_SOCKETS_OK" "$ACCEPTED_STREAMS_BLOCKING_OK" "$RPC_REORG_PORTABLE_OK"
+    exit "$status"
+    ;;
+  --verify-portable-gate)
+    status=0
+    run_verify_portable_gate || status=$?
+    printf '{"ok":%s,"mutation_ok":%s,"no_gnu_sed_in_gate":%s}\n' \
+      "$PORTABLE_GATE_OK" "$MUTATION_OK" "$NO_GNU_SED_IN_GATE_OK"
     exit "$status"
     ;;
   *)
