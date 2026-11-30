@@ -577,6 +577,89 @@ run_verify_asp301_all() {
   return "$overall"
 }
 
+# --- Stratum 6 (pebble rus-9b9): portable-socket accept() gate -----------------
+# BSD/macOS `accept()` on a nonblocking `TcpListener` inherits O_NONBLOCK on
+# the accepted `TcpStream` (unlike Linux, where an accepted socket is always
+# blocking regardless of the listener's mode) — an accepted stream a
+# handler then reads/writes with blocking-style calls hits `WouldBlock` on a
+# short read there, which is exactly what made `rpc_reorg_ok` flaky on
+# macOS arm64 at chain length 3 instead of 4. Static check first (python3,
+# not awk, same reasoning as `check_zero_prod_unwrap_expect` above): every
+# `.rs` file under `crates/watcher/` that puts a listener into nonblocking
+# mode (`.set_nonblocking(true)`) must also reset an accepted stream back to
+# blocking mode (`.set_nonblocking(false)`) somewhere in that same file —
+# a file with the former and not the latter is the exact defect this
+# pebble fixes.
+check_accepted_streams_blocking() {
+  if ! python3 - <<'PYEOF'
+import sys
+from pathlib import Path
+
+violations = []
+for path in sorted(Path("crates/watcher").rglob("*.rs")):
+    text = path.read_text(encoding="utf-8")
+    if "set_nonblocking(true)" in text and "set_nonblocking(false)" not in text:
+        violations.append(
+            f"{path}: calls set_nonblocking(true) on a listener but never "
+            "set_nonblocking(false) on an accepted stream"
+        )
+
+if violations:
+    for v in violations:
+        print(v, file=sys.stderr)
+    sys.exit(1)
+sys.exit(0)
+PYEOF
+  then
+    return 1
+  fi
+  return 0
+}
+
+# Runs `rpc_reorg_ok` by exact name in `tests/rpc_mpt_e2e.rs` (reusing
+# `run_adapter_test`'s false-open-proof pattern) AND the full
+# `tests/live_rpc_e2e.rs` suite (which exercises the same accepted-stream
+# reorg path via `multi_contract_reorg_cascade_ok`/`active_poll_live_http_ok`
+# over the SAME now-fixed `handle_connection`) — both must pass for this
+# portable-socket fix to be considered proven end to end.
+run_portable_sockets_rpc_reorg() {
+  local mpt_ok=true live_ok=true
+  local live_out
+  local live_status=0
+
+  run_adapter_test rpc_reorg_ok || mpt_ok=false
+
+  live_out="$(cargo test -p rust-watcher --offline --test live_rpc_e2e 2>&1)" || live_status=$?
+  echo "$live_out" >&2
+  if [ "$live_status" -ne 0 ]; then
+    live_ok=false
+  fi
+
+  [ "$mpt_ok" = true ] && [ "$live_ok" = true ]
+}
+
+run_verify_portable_sockets() {
+  local blocking_ok=true reorg_ok=true asp301_ok=true
+
+  check_accepted_streams_blocking || blocking_ok=false
+  run_portable_sockets_rpc_reorg || reorg_ok=false
+
+  run_verify_asp301_all || true
+  asp301_ok=$ASP301_ALL_OK
+
+  local overall
+  if [ "$blocking_ok" = true ] && [ "$reorg_ok" = true ] && [ "$asp301_ok" = true ]; then
+    overall=0
+  else
+    overall=1
+  fi
+
+  PORTABLE_SOCKETS_OK=$([ "$overall" -eq 0 ] && echo true || echo false)
+  ACCEPTED_STREAMS_BLOCKING_OK=$blocking_ok
+  RPC_REORG_PORTABLE_OK=$reorg_ok
+  return "$overall"
+}
+
 case "$MODE" in
   all)
     status=0
@@ -632,6 +715,13 @@ case "$MODE" in
     run_verify_asp301_all || status=$?
     printf '{"ok":%s,"raw_event_row_refactored":%s,"zero_watcher_unwrap_expect_panic":%s,"trailing_newlines_ok":%s}\n' \
       "$ASP301_ALL_OK" "$RAW_EVENT_ROW_REFACTORED_OK" "$ZERO_WATCHER_UNWRAP_EXPECT_PANIC_OK" "$TRAILING_NEWLINES_OK"
+    exit "$status"
+    ;;
+  --verify-portable-sockets)
+    status=0
+    run_verify_portable_sockets || status=$?
+    printf '{"ok":%s,"accepted_streams_blocking_ok":%s,"rpc_reorg_ok":%s}\n' \
+      "$PORTABLE_SOCKETS_OK" "$ACCEPTED_STREAMS_BLOCKING_OK" "$RPC_REORG_PORTABLE_OK"
     exit "$status"
     ;;
   *)

@@ -496,6 +496,13 @@ pub fn serve<S: WatcherStore>(listener: &TcpListener, state: &Mutex<ServerState<
         }
         match listener.accept() {
             Ok((mut stream, _)) => {
+                // BSD/macOS `accept()` inherits O_NONBLOCK from a
+                // nonblocking `TcpListener` (unlike Linux); reset it so a
+                // caller that passes a nonblocking `listener` (per this
+                // function's own doc comment above) never hands
+                // `read_request`/`write_response` a stream that can
+                // return `WouldBlock` mid-request.
+                let _ = stream.set_nonblocking(false);
                 stream.set_nodelay(true).ok();
                 if let Some(req) = read_request(&mut stream) {
                     let response = route(state, &req);

@@ -216,6 +216,12 @@ impl Drop for FakeEthNode {
 }
 
 fn handle_connection(mut stream: TcpStream, state: &Arc<Mutex<NodeState>>, chunked: bool) {
+    // BSD/macOS `accept()` inherits O_NONBLOCK from a nonblocking
+    // `TcpListener` (unlike Linux, where an accepted socket is always
+    // blocking regardless of the listener's mode); left unset, the
+    // subsequent blocking-style `read`/`write_all` calls below hit
+    // `WouldBlock` on a short read instead of blocking for more data.
+    let _ = stream.set_nonblocking(false);
     stream.set_nodelay(true).ok();
     let Some((path, body)) = read_http_request(&mut stream) else { return };
 

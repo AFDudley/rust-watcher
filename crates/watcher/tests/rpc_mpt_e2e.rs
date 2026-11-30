@@ -206,6 +206,12 @@ fn hex0x(bytes: &[u8]) -> String {
 }
 
 fn handle_connection(mut stream: TcpStream, state: &Arc<Mutex<ServerState>>) {
+    // BSD/macOS `accept()` inherits O_NONBLOCK from a nonblocking
+    // `TcpListener` (unlike Linux, where an accepted socket is always
+    // blocking regardless of the listener's mode); left unset, the
+    // subsequent blocking-style `read`/`write_all` calls below hit
+    // `WouldBlock` on a short read instead of blocking for more data.
+    let _ = stream.set_nonblocking(false);
     stream.set_nodelay(true).ok();
     let Some(body) = read_http_body(&mut stream) else { return };
     let Ok(request): Result<Value, _> = serde_json::from_slice(&body) else { return };
