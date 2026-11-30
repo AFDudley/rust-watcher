@@ -108,7 +108,7 @@ fn mk_event(block_hash: u64, block_number: u64, log_index: u64, seed: u8) -> Ind
     let key = vec![seed];
     let value = vec![seed.wrapping_add(1)];
     let (root, proof_nodes) = build_leaf_proof(&key, &value);
-    let proof = ProofEnvelope::new(bh.clone(), ProofKind::Receipt, root, key, value, proof_nodes);
+    let proof = ProofEnvelope::new(bh.clone(), ProofKind::Storage, root, key, value, proof_nodes);
     IndexedEvent {
         block_hash: bh,
         block_number,
@@ -283,7 +283,7 @@ fn proof_envelope_ok() {
     let key = vec![1u8, 2];
     let value = vec![3u8, 4];
     let (root, proof_nodes) = build_leaf_proof(&key, &value);
-    let envelope = ProofEnvelope::new(BlockHash { val: 1 }, ProofKind::Receipt, root, key, value, proof_nodes);
+    let envelope = ProofEnvelope::new(BlockHash { val: 1 }, ProofKind::Storage, root, key, value, proof_nodes);
     assert!(envelope.verify(), "a freshly constructed envelope must verify");
 
     let mut tampered = envelope.clone();

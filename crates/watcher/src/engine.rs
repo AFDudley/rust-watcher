@@ -13,6 +13,11 @@
 //! and [`WatcherEngine::run_to_tip`] compose both for the common
 //! continuous-stepping case.
 
+use std::sync::atomic::{AtomicBool, Ordering};
+use std::sync::Arc;
+use std::thread::{self, JoinHandle};
+use std::time::Duration;
+
 use rust_watcher_core_model::{step, WatcherAction, WatcherRequest};
 
 use crate::traits::{BlockSource, ContractWatcher, WatcherStore};
@@ -179,5 +184,117 @@ impl<B: BlockSource, W: ContractWatcher, S: WatcherStore> WatcherEngine<B, W, S>
     /// this method only forwards.
     pub fn import_checkpoint(&mut self, snapshot: &CheckpointSnapshot) -> Result<(), EngineError<S::Error>> {
         self.store.import_checkpoint(snapshot).map_err(EngineError::Store)
+    }
+}
+
+/// A cleanly stoppable, continuous background polling loop driving a
+/// [`WatcherEngine`] (the multi-contract "active" serving mode's poller):
+/// calls [`WatcherEngine::run_to_tip`] every `poll_interval`, checked in
+/// short ticks between full-interval waits so a caller is never stuck
+/// waiting out a long configured interval for [`Self::stop`] to actually
+/// stop the thread. The first `EngineError` this loop ever sees (e.g. a
+/// node serving a tampered proof, RW-004) stops the loop rather than
+/// silently re-attempting the same failed check on the next tick — fail
+/// fast, no retry — and [`Self::stop`] reports that error's message back
+/// to the caller.
+pub struct ActivePoller {
+    stop: Arc<AtomicBool>,
+    handle: Option<JoinHandle<Option<String>>>,
+}
+
+impl ActivePoller {
+    /// Spawns the poll loop in a background thread, taking ownership of
+    /// `engine`.
+    pub fn spawn<B, W, S>(mut engine: WatcherEngine<B, W, S>, poll_interval: Duration) -> Self
+    where
+        B: BlockSource + Send + 'static,
+        W: ContractWatcher + Send + 'static,
+        S: WatcherStore + Send + 'static,
+    {
+        let stop = Arc::new(AtomicBool::new(false));
+        let stop_bg = Arc::clone(&stop);
+        let tick = Duration::from_millis(5);
+        let handle = thread::spawn(move || {
+            while !stop_bg.load(Ordering::SeqCst) {
+                if let Err(e) = engine.run_to_tip() {
+                    return Some(e.to_string());
+                }
+                let mut waited = Duration::ZERO;
+                while waited < poll_interval {
+                    if stop_bg.load(Ordering::SeqCst) {
+                        return None;
+                    }
+                    thread::sleep(tick);
+                    waited += tick;
+                }
+            }
+            None
+        });
+        Self { stop, handle: Some(handle) }
+    }
+
+    /// Signals the loop to stop and blocks until the background thread
+    /// has actually exited, returning the first `EngineError`'s rendered
+    /// message if the loop stopped because of one rather than because of
+    /// this call.
+    pub fn stop(mut self) -> Option<String> {
+        self.stop.store(true, Ordering::SeqCst);
+        self.handle.take().and_then(|h| h.join().ok().flatten())
+    }
+}
+
+impl Drop for ActivePoller {
+    fn drop(&mut self) {
+        self.stop.store(true, Ordering::SeqCst);
+        if let Some(h) = self.handle.take() {
+            let _ = h.join();
+        }
+    }
+}
+
+#[cfg(test)]
+mod active_poller_tests {
+    use super::{ActivePoller, WatcherEngine};
+    use crate::store::InMemoryWatcherStore;
+    use crate::traits::{BlockSource, ContractWatcher, ContractWatcherOutput};
+    use crate::types::{BlockHash, BlockHeader, IndexedEvent};
+    use std::time::Duration;
+
+    /// Never yields a header — stands in for a live node already at tip,
+    /// so `run_to_tip` is a no-op every poll and the loop only ever stops
+    /// via [`ActivePoller::stop`], not an `EngineError`.
+    struct NoHeaders;
+    impl BlockSource for NoHeaders {
+        fn next_header(&mut self) -> Option<BlockHeader> {
+            None
+        }
+        fn logs_for(&self, _block_hash: &BlockHash) -> Vec<IndexedEvent> {
+            Vec::new()
+        }
+        fn fetch_proof(&self, _block_hash: &BlockHash, _kind: crate::types::ProofKind, _key: &[u8]) -> Option<crate::types::ProofEnvelope> {
+            None
+        }
+    }
+
+    struct Noop;
+    impl ContractWatcher for Noop {
+        fn handle_event(&self, _event: &IndexedEvent) -> ContractWatcherOutput {
+            ContractWatcherOutput::default()
+        }
+    }
+
+    /// `stop()` must return well inside one configured `poll_interval`,
+    /// not after waiting one out — proves the short-tick stop check is
+    /// actually load-bearing and not merely a single `sleep(poll_interval)`
+    /// in disguise.
+    #[test]
+    fn stop_returns_promptly_within_one_long_poll_interval() {
+        let engine = WatcherEngine::new(NoHeaders, Noop, InMemoryWatcherStore::new());
+        let poller = ActivePoller::spawn(engine, Duration::from_secs(3600));
+        std::thread::sleep(Duration::from_millis(20));
+        let started = std::time::Instant::now();
+        let last_error = poller.stop();
+        assert!(last_error.is_none(), "a poller that never errors must report no last error on a clean stop");
+        assert!(started.elapsed() < Duration::from_secs(1), "stop() must not block for anywhere near the configured poll_interval");
     }
 }

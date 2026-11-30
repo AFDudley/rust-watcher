@@ -17,11 +17,15 @@ use std::io::{Read, Write};
 use std::net::TcpListener;
 use std::process::ExitCode;
 use std::sync::Mutex;
+use std::time::Duration;
 
 use rusqlite::params;
 
+use rust_watcher::rpc::JsonRpcBlockSource;
 use rust_watcher::server::{self, IndexMode, ServerState};
-use rust_watcher::SqliteWatcherStore;
+use rust_watcher::{
+    ActivePoller, ContractWatcher, ContractWatcherOutput, IndexedEvent, StateEntry, WatchedContract, WatcherEngine, SqliteWatcherStore,
+};
 
 fn parse_flags(args: &[String]) -> HashMap<String, String> {
     let mut map = HashMap::new();
@@ -226,8 +230,69 @@ fn cmd_import_state(flags: &HashMap<String, String>) -> ExitCode {
 
 // --- serve -------------------------------------------------------------------
 
-fn cmd_serve(flags: &HashMap<String, String>) -> ExitCode {
-    let db = match require(flags, "db") {
+/// Parses every repeated `--watch <addr_hex>@<start_block>` in `args` —
+/// [`parse_flags`]'s `HashMap` collapses repeats of the same flag to the
+/// last one, so a repeatable flag needs its own scan over the raw args
+/// rather than going through that map. `kind` is left empty: RW-005
+/// treats it as caller-chosen opaque text this crate never branches on,
+/// and the CLI's `<addr_hex>@<start_block>` syntax has no room for one
+/// (`watch-contract`'s standalone table is where a caller records one,
+/// for registration bookkeeping unrelated to live polling).
+fn parse_watch_contracts(args: &[String]) -> Result<Vec<WatchedContract>, ExitCode> {
+    let mut out = Vec::new();
+    let mut i = 0;
+    while i < args.len() {
+        if args[i] != "--watch" {
+            i += 1;
+            continue;
+        }
+        let Some(value) = args.get(i + 1) else {
+            eprintln!("--watch requires a value of the form <addr_hex>@<start_block>");
+            return Err(ExitCode::from(2));
+        };
+        let Some((addr_hex, start_block_str)) = value.split_once('@') else {
+            eprintln!("--watch value '{value}' must be <addr_hex>@<start_block>");
+            return Err(ExitCode::from(2));
+        };
+        let Ok(address) = hex::decode(addr_hex) else {
+            eprintln!("--watch address '{addr_hex}' is not valid hex");
+            return Err(ExitCode::from(2));
+        };
+        let Ok(start_block) = start_block_str.parse::<u64>() else {
+            eprintln!("--watch start_block '{start_block_str}' is not a valid u64");
+            return Err(ExitCode::from(2));
+        };
+        out.push(WatchedContract { address, kind: String::new(), start_block });
+        i += 2;
+    }
+    Ok(out)
+}
+
+/// The CLI's own default `ContractWatcher` for `serve --mode active
+/// --rpc-url`: derives one `StateEntry` per event, keyed by `(contract,
+/// topic0)` and valued at the event's raw `data` — a protocol-agnostic
+/// pass-through (RW-005), not a decode of any specific contract's ABI. A
+/// real deployment with protocol-specific decoding would supply its own
+/// `ContractWatcher` instead of this one; this CLI has none to supply.
+struct GenericLogContractWatcher;
+
+impl ContractWatcher for GenericLogContractWatcher {
+    fn handle_event(&self, event: &IndexedEvent) -> ContractWatcherOutput {
+        ContractWatcherOutput {
+            state_entries: vec![StateEntry {
+                block_hash: event.block_hash.clone(),
+                contract: event.contract.clone(),
+                key: event.topic0.clone(),
+                value: event.data.clone(),
+            }],
+            action_intents: vec![],
+        }
+    }
+}
+
+fn cmd_serve(args: &[String]) -> ExitCode {
+    let flags = parse_flags(args);
+    let db = match require(&flags, "db") {
         Ok(v) => v,
         Err(c) => return c,
     };
@@ -238,6 +303,10 @@ fn cmd_serve(flags: &HashMap<String, String>) -> ExitCode {
         return ExitCode::from(2);
     };
     let chain_id: u64 = flags.get("chain-id").and_then(|s| s.parse().ok()).unwrap_or(1);
+    let watched = match parse_watch_contracts(args) {
+        Ok(w) => w,
+        Err(c) => return c,
+    };
 
     let store = match open_store(db) {
         Ok(s) => s,
@@ -251,6 +320,40 @@ fn cmd_serve(flags: &HashMap<String, String>) -> ExitCode {
         }
     };
     let addr = listener.local_addr().expect("a just-bound listener always has a local address");
+
+    // Multi-contract active polling: a SEPARATE `SqliteWatcherStore`
+    // connection against the same WAL-mode db file the HTTP server's own
+    // `store` above connects to (RW-003's concurrent-connection model,
+    // already proven by `rusqlite_ok`) drives a background
+    // `ActivePoller` that continuously pulls from a live
+    // `JsonRpcBlockSource` and persists through a real `WatcherEngine` —
+    // never through the HTTP server's own request-handling path, so a
+    // query the server answers and a block the poller just indexed can
+    // never race inside one `ServerState`.
+    let _poller = if let Some(rpc_url) = flags.get("rpc-url") {
+        if watched.is_empty() {
+            eprintln!("--rpc-url requires at least one --watch <addr_hex>@<start_block>");
+            return ExitCode::from(2);
+        }
+        let poll_interval_ms: u64 = flags.get("poll-interval-ms").and_then(|s| s.parse().ok()).unwrap_or(200);
+        let max_block_range: u64 = flags.get("max-block-range").and_then(|s| s.parse().ok()).unwrap_or(50_000);
+        let poll_store = match open_store(db) {
+            Ok(s) => s,
+            Err(c) => return c,
+        };
+        let source = match JsonRpcBlockSource::connect_multi_contract(rpc_url, max_block_range, watched.clone()) {
+            Ok(s) => s,
+            Err(e) => {
+                eprintln!("connecting --rpc-url {rpc_url}: {e}");
+                return ExitCode::FAILURE;
+            }
+        };
+        let engine = WatcherEngine::new(source, GenericLogContractWatcher, poll_store);
+        Some(ActivePoller::spawn(engine, Duration::from_millis(poll_interval_ms)))
+    } else {
+        None
+    };
+
     println!("BOUND_ADDR={addr}");
     std::io::stdout().flush().ok();
 
@@ -260,7 +363,11 @@ fn cmd_serve(flags: &HashMap<String, String>) -> ExitCode {
 }
 
 fn usage() -> ExitCode {
-    eprintln!("usage: rust-watcher <watch-contract|index-block|export-state|import-state|serve> [--flag value]...");
+    eprintln!(
+        "usage: rust-watcher <watch-contract|index-block|export-state|import-state|serve> [--flag value]...\n\
+         serve additionally accepts: --rpc-url <url> --poll-interval-ms <ms> --max-block-range <n> \
+         --watch <addr_hex>@<start_block> (repeatable) for live multi-contract active polling"
+    );
     ExitCode::from(2)
 }
 
@@ -269,13 +376,13 @@ fn main() -> ExitCode {
     let Some((subcommand, rest)) = args.split_first() else {
         return usage();
     };
-    let flags = parse_flags(rest);
     match subcommand.as_str() {
-        "watch-contract" => cmd_watch_contract(&flags),
-        "index-block" => cmd_index_block(&flags),
-        "export-state" => cmd_export_state(&flags),
-        "import-state" => cmd_import_state(&flags),
-        "serve" => cmd_serve(&flags),
+        "watch-contract" => cmd_watch_contract(&parse_flags(rest)),
+        "index-block" => cmd_index_block(&parse_flags(rest)),
+        "export-state" => cmd_export_state(&parse_flags(rest)),
+        "import-state" => cmd_import_state(&parse_flags(rest)),
+        "serve" => cmd_serve(rest),
         _ => usage(),
     }
 }
+

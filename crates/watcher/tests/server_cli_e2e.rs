@@ -42,7 +42,7 @@ fn event_dto(log_index: u64, key: &[u8], value: &[u8]) -> Value {
         "contract": hex::encode([0xC0, log_index as u8]),
         "topic0": hex::encode([0x70, log_index as u8]),
         "data": hex::encode(value),
-        "proof": { "kind": "receipt", "root": root, "key": hex::encode(key), "value": hex::encode(value), "proof_nodes": proof_nodes },
+        "proof": { "kind": "storage", "root": root, "key": hex::encode(key), "value": hex::encode(value), "proof_nodes": proof_nodes },
     })
 }
 
@@ -222,16 +222,16 @@ fn http_proof_ok() {
     assert_eq!(status, 200, "indexing block: {body}");
 
     let key_hex = hex::encode(&key);
-    let (status, body) = server.request("GET", &format!("/proof?blockHash=200&kind=receipt&key={key_hex}"), None);
+    let (status, body) = server.request("GET", &format!("/proof?blockHash=200&kind=storage&key={key_hex}"), None);
     assert_eq!(status, 200, "GET /proof: {body}");
     let proof: Value = serde_json::from_str(&body).unwrap();
     assert_eq!(proof["block_hash"], 200);
-    assert_eq!(proof["kind"], "receipt");
+    assert_eq!(proof["kind"], "storage");
     assert_eq!(proof["value"], hex::encode(&value));
     assert!(!proof["proof_nodes"].as_array().expect("proof_nodes is an array").is_empty());
     assert!(!proof["commitment_hash"].as_str().expect("commitment_hash is a string").is_empty());
 
-    let (status, body) = server.request("GET", "/proof?blockHash=200&kind=receipt&key=deadbeef", None);
+    let (status, body) = server.request("GET", "/proof?blockHash=200&kind=storage&key=deadbeef", None);
     assert_eq!(status, 404, "a key nothing was indexed under must 404, got {status}: {body}");
 }
 

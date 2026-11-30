@@ -285,6 +285,49 @@ run_verify_cli_conformance() {
   return "$overall"
 }
 
+# --- Stratum 6 (pebble rus-8da): live chunked RPC + receipt-trie + multi-contract
+# active polling gate ---------------------------------------------------------
+# Same per-name-exact-match, false-open-proof pattern as
+# `run_adapter_test`/`run_watcher_test` above: each named test in
+# `tests/live_rpc_e2e.rs` is run individually by exact name.
+run_live_rpc_test() {
+  local name="$1"
+  local out
+  local status=0
+  out="$(cargo test -p rust-watcher --offline --test live_rpc_e2e -- --exact "$name" 2>&1)" || status=$?
+  echo "$out" >&2
+  if [ "$status" -ne 0 ]; then
+    return 1
+  fi
+  if ! grep -qE "^test ${name} \.\.\. ok\$" <<<"$out"; then
+    echo "live-rpc gate: expected test '${name}' to run and report ok, but it did not" >&2
+    return 1
+  fi
+  return 0
+}
+
+run_verify_live_rpc() {
+  local chunked_rpc_ok=true receipt_mpt_verified=true
+  local multi_contract_reorg_cascade_ok=true active_poll_live_http_ok=true
+
+  run_live_rpc_test chunked_rpc_ok || chunked_rpc_ok=false
+  run_live_rpc_test receipt_mpt_verified || receipt_mpt_verified=false
+  run_live_rpc_test multi_contract_reorg_cascade_ok || multi_contract_reorg_cascade_ok=false
+  run_live_rpc_test active_poll_live_http_ok || active_poll_live_http_ok=false
+
+  [ "$chunked_rpc_ok" = true ] && [ "$receipt_mpt_verified" = true ] \
+    && [ "$multi_contract_reorg_cascade_ok" = true ] && [ "$active_poll_live_http_ok" = true ]
+  local overall=$?
+
+  LIVE_RPC_OK=$([ "$overall" -eq 0 ] && echo true || echo false)
+  CHUNKED_RPC_OK=$chunked_rpc_ok
+  RECEIPT_MPT_VERIFIED=$receipt_mpt_verified
+  MULTI_CONTRACT_REORG_CASCADE_OK=$multi_contract_reorg_cascade_ok
+  ACTIVE_POLL_LIVE_HTTP_OK=$active_poll_live_http_ok
+  return "$overall"
+}
+
+
 run_all_checks() {
   local purity_ok=true lean_ok=true no_sorry_ok=true emitter_ok=true
   local mutation_ok=true cargo_ok=true invariant_ok=true
@@ -347,6 +390,13 @@ case "$MODE" in
     run_verify_cli_conformance || status=$?
     printf '{"ok":%s,"lean_rust_conformance_ok":%s,"http_logs_ok":%s,"http_proof_ok":%s,"cli_checkpoint_ok":%s,"lazy_index_ok":%s}\n' \
       "$CLI_CONFORMANCE_OK" "$LEAN_RUST_CONFORMANCE_OK" "$HTTP_LOGS_OK" "$HTTP_PROOF_OK" "$CLI_CHECKPOINT_OK" "$LAZY_INDEX_OK"
+    exit "$status"
+    ;;
+  --verify-live-rpc)
+    status=0
+    run_verify_live_rpc || status=$?
+    printf '{"ok":%s,"chunked_rpc_ok":%s,"receipt_mpt_verified":%s,"multi_contract_reorg_cascade_ok":%s,"active_poll_live_http_ok":%s}\n' \
+      "$LIVE_RPC_OK" "$CHUNKED_RPC_OK" "$RECEIPT_MPT_VERIFIED" "$MULTI_CONTRACT_REORG_CASCADE_OK" "$ACTIVE_POLL_LIVE_HTTP_OK"
     exit "$status"
     ;;
   *)

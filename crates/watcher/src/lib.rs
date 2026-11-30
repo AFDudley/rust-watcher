@@ -28,14 +28,14 @@ pub mod store;
 pub mod traits;
 pub mod types;
 
-pub use engine::{EngineError, WatcherEngine};
+pub use engine::{ActivePoller, EngineError, WatcherEngine};
 pub use server::{serve, serve_forever, IndexMode, ServerState};
 pub use sqlite::{SqliteError, SqliteWatcherStore};
 pub use store::{InMemoryError, InMemoryWatcherStore};
 pub use traits::{BlockSource, ContractWatcher, ContractWatcherOutput, WatcherStore};
 pub use types::{
-    ActionIntent, BlockHash, BlockHeader, BlockProgress, CheckpointSnapshot, IndexedEvent, ProofEnvelope, ProofKind,
-    StateEntry, WatchedContract,
+    receipt_trie_root_and_proof, ActionIntent, BlockHash, BlockHeader, BlockProgress, CheckpointSnapshot, IndexedEvent,
+    ProofEnvelope, ProofKind, StateEntry, WatchedContract,
 };
 
 // Re-exported for callers that still want direct access to the pure

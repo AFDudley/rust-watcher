@@ -14,7 +14,8 @@
 //! module adds the watcher-shell types layered on top of that pure core.
 
 use alloy_primitives::{keccak256, Bytes, Keccak256, B256};
-use alloy_trie::{proof::verify_proof, Nibbles};
+use alloy_rlp::Encodable;
+use alloy_trie::{proof::{verify_proof, ProofRetainer}, HashBuilder, Nibbles};
 use sha2::{Digest, Sha256};
 
 pub use rust_watcher_core_model::{BlockHash, BlockHeader, BlockProgress};
@@ -156,27 +157,99 @@ impl ProofEnvelope {
     /// re-committed (e.g. via [`Self::from_parts`]) to look
     /// content-address-consistent.
     ///
-    /// The trie path walked is `keccak256(key)`, not `key` itself — the
-    /// same "hashed-key" trie Ethereum's real state/storage tries use
-    /// (a storage trie is keyed by `keccak256(slot)`, never the raw
-    /// slot). This also sidesteps a real `alloy_trie` edge case: the
-    /// library's `root()` always force-hashes the top-level node
-    /// (matching the real protocol), but `verify_proof`'s node-matching
-    /// only hashes a node when it is >= 32 bytes — a one-leaf trie keyed
-    /// by a short raw key can serialize under 32 bytes and the two rules
-    /// then disagree. `keccak256(key)` is always 32 bytes, so the leaf's
-    /// encoded path alone already pushes the leaf node over the 32-byte
-    /// line, keeping both rules consistent even for a single-entry trie.
+    /// The trie path walked depends on `kind`, matching real Ethereum's
+    /// own two trie-key conventions: [`ProofKind::Storage`] walks
+    /// `keccak256(key)` — the "hashed-key" layout the state/storage
+    /// tries use, since a storage trie is keyed by `keccak256(slot)`,
+    /// never the raw slot. [`ProofKind::Receipt`] walks `key` itself,
+    /// unhashed — the receipt (and transaction) tries are the one trie
+    /// family Ethereum keys by the raw RLP-encoded integer index, never
+    /// a hash of it; [`receipt_trie_root_and_proof`] is what produces
+    /// that RLP-encoded index as `key`.
+    ///
+    /// Hashing the `Storage` key also sidesteps a real `alloy_trie` edge
+    /// case: the library's `root()` always force-hashes the top-level
+    /// node (matching the real protocol), but `verify_proof`'s
+    /// node-matching only hashes a node when it is >= 32 bytes — a
+    /// one-leaf trie keyed by a short raw key can serialize under 32
+    /// bytes and the two rules then disagree. `keccak256(key)` is always
+    /// 32 bytes, so the leaf's encoded path alone already pushes the
+    /// leaf node over the 32-byte line, keeping both rules consistent
+    /// even for a single-entry trie. A `Receipt` proof does not get this
+    /// for free (a one-transaction block's receipt trie is a genuine
+    /// single-leaf trie with a short raw key) — callers of
+    /// [`receipt_trie_root_and_proof`] are real multi-transaction blocks
+    /// in practice, and this module does not paper over that edge case
+    /// by hashing a key real Ethereum nodes serve unhashed.
     #[must_use]
     pub fn verify(&self) -> bool {
         if self.commitment_hash != Self::compute_hash(&self.block_hash, self.kind, &self.root, &self.key, &self.value, &self.proof_nodes) {
             return false;
         }
-        let path = keccak256(&self.key);
-        let nibbles = Nibbles::unpack(path);
+        let nibbles = match self.kind {
+            ProofKind::Storage => Nibbles::unpack(keccak256(&self.key)),
+            ProofKind::Receipt => Nibbles::unpack(&self.key),
+        };
         let nodes: Vec<Bytes> = self.proof_nodes.iter().map(|n| Bytes::copy_from_slice(n)).collect();
         verify_proof(B256::from(self.root), nibbles, Some(self.value.clone()), nodes.iter()).is_ok()
     }
+}
+
+/// Builds a real Ethereum receipt-trie Merkle-Patricia proof for
+/// `tx_index` within a block whose RLP-encoded receipts (one per
+/// transaction, in transaction order — e.g. as a real node's
+/// `debug_getRawReceipts` serves them) are `receipts_rlp`. Returns
+/// `(receipts_root, key, proof_nodes)`, where `key` is
+/// `alloy_rlp::encode(tx_index)` — the raw, UNHASHED trie key real
+/// Ethereum receipt/transaction tries use (unlike the hashed-key
+/// state/storage tries [`ProofKind::Storage`] walks).
+///
+/// This builds the FULL trie from every receipt in the block rather than
+/// trusting a proof a node handed back: standard Ethereum JSON-RPC has no
+/// `eth_getProof`-equivalent for the receipt trie, so the only way a
+/// client can obtain a genuine inclusion proof is to fetch every receipt
+/// a block committed to (the node already attests to all of them via
+/// `receiptsRoot` in the block header) and derive the proof itself — the
+/// returned root is what the caller must then cross-check against that
+/// header field, not trust implicitly.
+///
+/// A multi-transaction block's receipts are always well over 32 bytes
+/// each (a real RLP receipt's `logsBloom` field alone is 256 bytes), so
+/// every leaf — and every branch above it — in a real receipt trie is
+/// referenced by a 32-byte hash, never encoded in-place. A synthetic
+/// multi-leaf trie built from genuinely tiny receipt bytes can instead
+/// embed a leaf directly inside its parent branch node; the leaf's own
+/// entry in `proof_nodes` then becomes a redundant node
+/// `alloy_trie::proof::verify_proof` does not expect to see standing
+/// alone, and verification fails even though the trie itself is correct.
+/// This is an argument for realistic (>=32-byte) receipt fixtures in
+/// anything that tests this function, not a defect this function papers
+/// over.
+#[must_use]
+pub fn receipt_trie_root_and_proof(receipts_rlp: &[Vec<u8>], tx_index: u64) -> ([u8; 32], Vec<u8>, Vec<Vec<u8>>) {
+    let mut target_key = Vec::new();
+    tx_index.encode(&mut target_key);
+    let target = Nibbles::unpack(&target_key);
+
+    let mut entries: Vec<(Nibbles, usize)> = receipts_rlp
+        .iter()
+        .enumerate()
+        .map(|(i, _)| {
+            let mut key = Vec::new();
+            (i as u64).encode(&mut key);
+            (Nibbles::unpack(key), i)
+        })
+        .collect();
+    entries.sort_by(|a, b| a.0.cmp(&b.0));
+
+    let retainer = ProofRetainer::from_iter([target.clone()]);
+    let mut hash_builder = HashBuilder::default().with_proof_retainer(retainer);
+    for (nibbles, idx) in entries {
+        hash_builder.add_leaf(nibbles, &receipts_rlp[idx]);
+    }
+    let root = hash_builder.root();
+    let proof_nodes: Vec<Vec<u8>> = hash_builder.take_proof_nodes().into_nodes_sorted().into_iter().map(|(_, n)| n.to_vec()).collect();
+    (root.0, target_key, proof_nodes)
 }
 
 /// One derived, protocol-defined contract state record, anchored to the
