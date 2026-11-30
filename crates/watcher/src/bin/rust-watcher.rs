@@ -319,7 +319,13 @@ fn cmd_serve(args: &[String]) -> ExitCode {
             return ExitCode::FAILURE;
         }
     };
-    let addr = listener.local_addr().expect("a just-bound listener always has a local address");
+    let addr = match listener.local_addr() {
+        Ok(a) => a,
+        Err(e) => {
+            eprintln!("reading bound --listen address: {e}");
+            return ExitCode::FAILURE;
+        }
+    };
 
     // Multi-contract active polling: a SEPARATE `SqliteWatcherStore`
     // connection against the same WAL-mode db file the HTTP server's own

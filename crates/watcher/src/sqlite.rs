@@ -135,9 +135,9 @@ fn proof_kind_from_text(s: &str) -> Result<ProofKind, SqliteError> {
     }
 }
 
-fn encode_proof_nodes(nodes: &[Vec<u8>]) -> String {
-    let hex_nodes: Vec<String> = nodes.iter().map(|n| hex::encode(n)).collect();
-    serde_json::to_string(&hex_nodes).expect("Vec<String> always serializes")
+fn encode_proof_nodes(nodes: &[Vec<u8>]) -> Result<String, SqliteError> {
+    let hex_nodes: Vec<String> = nodes.iter().map(hex::encode).collect();
+    serde_json::to_string(&hex_nodes).map_err(|_| SqliteError::Integrity("proof_nodes failed to serialize to JSON"))
 }
 
 fn decode_proof_nodes(json: &str) -> Result<Vec<Vec<u8>>, SqliteError> {
@@ -232,6 +232,7 @@ impl WatcherStore for SqliteWatcherStore {
     }
 
     fn apply_event_progress(&mut self, event: &IndexedEvent, last_processed_event_index: u64, is_complete: bool) -> Result<(), Self::Error> {
+        let proof_nodes_json = encode_proof_nodes(&event.proof.proof_nodes)?;
         let tx = self.conn.transaction()?;
         tx.execute(
             "UPDATE block_progress SET last_processed_event_index = ?1, is_complete = ?2 WHERE block_hash = ?3",
@@ -253,7 +254,7 @@ impl WatcherStore for SqliteWatcherStore {
                 event.proof.root.as_slice(),
                 event.proof.key,
                 event.proof.value,
-                encode_proof_nodes(&event.proof.proof_nodes),
+                proof_nodes_json,
                 event.proof.commitment_hash.as_slice(),
             ],
         )?;

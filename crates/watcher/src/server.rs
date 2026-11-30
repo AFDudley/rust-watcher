@@ -25,7 +25,7 @@
 
 use std::io::{Read, Write};
 use std::net::{TcpListener, TcpStream};
-use std::sync::Mutex;
+use std::sync::{Mutex, MutexGuard, PoisonError};
 
 use serde_json::{json, Value};
 
@@ -96,6 +96,18 @@ impl Response {
 
     fn error(status: u16, message: impl std::fmt::Display) -> Self {
         Self::json(status, json!({ "error": message.to_string() }))
+    }
+}
+
+/// Serializes `value` to a `200` JSON response, or a `500` naming `context`
+/// if serialization itself fails (every DTO here is derived `Serialize`
+/// over plain owned data, so this is not expected to fail in practice —
+/// but ASP301 forbids assuming that with an `.unwrap()`/`.expect()`, so the
+/// failure is a reported `Response` like any other instead of a panic).
+fn ok_json(value: impl serde::Serialize, context: &str) -> Response {
+    match serde_json::to_value(value) {
+        Ok(v) => Response::ok(v),
+        Err(e) => Response::error(500, format!("failed to serialize {context}: {e}")),
     }
 }
 
@@ -328,7 +340,7 @@ pub fn handle_proof<S: WatcherStore>(state: &ServerState<S>, query: &str) -> Res
             if !event.proof.verify() {
                 return Response::error(500, "stored proof envelope failed verification");
             }
-            Response::ok(serde_json::to_value(ProofOutputDto::from(&event.proof)).expect("ProofOutputDto always serializes"))
+            ok_json(ProofOutputDto::from(&event.proof), "proof output")
         }
         None => Response::error(404, "no matching proof found for the given blockHash/kind/key"),
     }
@@ -341,7 +353,7 @@ pub fn handle_checkpoint_export<S: WatcherStore>(state: &ServerState<S>, query: 
         Err(r) => return r,
     };
     match state.store.export_checkpoint(chain_id) {
-        Ok(snapshot) => Response::ok(serde_json::to_value(CheckpointSnapshotDto::from(&snapshot)).expect("CheckpointSnapshotDto always serializes")),
+        Ok(snapshot) => ok_json(CheckpointSnapshotDto::from(&snapshot), "checkpoint snapshot"),
         Err(e) => Response::error(404, format!("no checkpoint to export: {e:?}")),
     }
 }
@@ -390,6 +402,12 @@ fn apply_block_direct<S: WatcherStore>(store: &mut S, header: &rust_watcher_core
     }
     Ok(events.len() as u64)
 }
+/// Wraps an `IndexBlockResponseDto` into a `200` response via [`ok_json`] —
+/// shared by every `/index-block` outcome branch below (`lazy`'s single
+/// path plus `active`'s `noop_duplicate`/`rollback_and_extend`/`extend`).
+fn index_block_response(action: &str, indexed_events: u64) -> Response {
+    ok_json(IndexBlockResponseDto { action: action.to_string(), indexed_events }, "index-block response")
+}
 
 pub fn handle_index_block<S: WatcherStore>(state: &mut ServerState<S>, body: &[u8]) -> Response {
     let dto: IndexBlockRequestDto = match serde_json::from_slice(body) {
@@ -410,7 +428,7 @@ pub fn handle_index_block<S: WatcherStore>(state: &mut ServerState<S>, body: &[u
 
     match state.mode {
         IndexMode::Lazy => match apply_block_direct(&mut state.store, &header, &events) {
-            Ok(n) => Response::ok(serde_json::to_value(IndexBlockResponseDto { action: "lazy_applied".to_string(), indexed_events: n }).unwrap()),
+            Ok(n) => index_block_response("lazy_applied", n),
             Err(e) => Response::error(500, format!("{e:?}")),
         },
         IndexMode::Active => {
@@ -422,23 +440,19 @@ pub fn handle_index_block<S: WatcherStore>(state: &mut ServerState<S>, body: &[u
             let result = step(&chain, &WatcherRequest::IncomingHeader { header: header.clone(), num_events });
             match &result.action {
                 WatcherAction::RejectGap => Response::error(409, "header does not connect to the recorded canonical chain"),
-                WatcherAction::NoopDuplicate => {
-                    Response::ok(serde_json::to_value(IndexBlockResponseDto { action: "noop_duplicate".to_string(), indexed_events: 0 }).unwrap())
-                }
+                WatcherAction::NoopDuplicate => index_block_response("noop_duplicate", 0),
                 WatcherAction::RollbackAndExtend { depth } => {
                     let removed: Vec<BlockHash> = chain[..*depth as usize].iter().map(|bp| bp.hash.clone()).collect();
                     if let Err(e) = state.store.rollback_blocks(&removed) {
                         return Response::error(500, format!("{e:?}"));
                     }
                     match apply_block_direct(&mut state.store, &header, &events) {
-                        Ok(n) => Response::ok(
-                            serde_json::to_value(IndexBlockResponseDto { action: "rollback_and_extend".to_string(), indexed_events: n }).unwrap(),
-                        ),
+                        Ok(n) => index_block_response("rollback_and_extend", n),
                         Err(e) => Response::error(500, format!("{e:?}")),
                     }
                 }
                 WatcherAction::Extend => match apply_block_direct(&mut state.store, &header, &events) {
-                    Ok(n) => Response::ok(serde_json::to_value(IndexBlockResponseDto { action: "extend".to_string(), indexed_events: n }).unwrap()),
+                    Ok(n) => index_block_response("extend", n),
                     Err(e) => Response::error(500, format!("{e:?}")),
                 },
                 WatcherAction::ResumeEvent => Response::error(500, "unreachable: IncomingHeader never yields ResumeEvent"),
@@ -447,16 +461,26 @@ pub fn handle_index_block<S: WatcherStore>(state: &mut ServerState<S>, body: &[u
     }
 }
 
+/// Locks `state`, recovering the guard even if a previous request's
+/// handler panicked while holding it (poisoning the mutex): one
+/// misbehaving request must not deny service to every request after it.
+/// `rusqlite::Transaction` commits atomically, so a panic mid-handler
+/// leaves the store itself consistent — there is no partially-written
+/// invariant in `ServerState` for a recovered guard to expose.
+fn lock_state<S>(state: &Mutex<ServerState<S>>) -> MutexGuard<'_, ServerState<S>> {
+    state.lock().unwrap_or_else(PoisonError::into_inner)
+}
+
 fn route<S: WatcherStore>(state: &Mutex<ServerState<S>>, req: &Request) -> Response {
     match (req.method.as_str(), req.path.as_str()) {
-        ("GET", "/health") => handle_health(&state.lock().unwrap()),
-        ("GET", "/latest-block") => handle_latest_block(&state.lock().unwrap()),
-        ("GET", "/v1/logs") => handle_v1_logs(&state.lock().unwrap(), &req.query),
-        ("GET", "/events") => handle_events(&state.lock().unwrap(), &req.query),
-        ("GET", "/proof") => handle_proof(&state.lock().unwrap(), &req.query),
-        ("GET", "/checkpoint/export") => handle_checkpoint_export(&state.lock().unwrap(), &req.query),
-        ("POST", "/checkpoint/import") => handle_checkpoint_import(&mut state.lock().unwrap(), &req.body),
-        ("POST", "/index-block") => handle_index_block(&mut state.lock().unwrap(), &req.body),
+        ("GET", "/health") => handle_health(&lock_state(state)),
+        ("GET", "/latest-block") => handle_latest_block(&lock_state(state)),
+        ("GET", "/v1/logs") => handle_v1_logs(&lock_state(state), &req.query),
+        ("GET", "/events") => handle_events(&lock_state(state), &req.query),
+        ("GET", "/proof") => handle_proof(&lock_state(state), &req.query),
+        ("GET", "/checkpoint/export") => handle_checkpoint_export(&lock_state(state), &req.query),
+        ("POST", "/checkpoint/import") => handle_checkpoint_import(&mut lock_state(state), &req.body),
+        ("POST", "/index-block") => handle_index_block(&mut lock_state(state), &req.body),
         _ => Response::error(404, format!("no route for {} {}", req.method, req.path)),
     }
 }

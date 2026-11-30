@@ -356,6 +356,104 @@ run_all_checks() {
   return "$overall"
 }
 
+# --- Stratum 2/3 (pebble rus-f31): README completeness + zero prod unwrap/expect --
+# `--verify-readme-asp301`'s own two named checks, plus `run_all_checks` for
+# "running all existing checks" (deliverable 3): `run_all_checks`'s
+# `cargo test --offline` already exercises every test underlying every other
+# mode's per-name checks, so this does not re-run them a second time by name.
+check_readme_complete() {
+  local ok=true
+  local marker
+  for marker in "## Architecture" "Quickstart" "## HTTP Query API" "## Verification Gate" "AFDudley/armada-client"; do
+    if ! grep -qF -- "$marker" README.md; then
+      echo "README.md missing required section/text: $marker" >&2
+      ok=false
+    fi
+  done
+  [ "$ok" = true ]
+}
+
+# Zero `.unwrap(`/`.expect(` calls in non-test production code across
+# crates/watcher/src/ (ASP301): skips comment-only lines (a doc comment that
+# names the methods in prose is not a call) and skips the body of every
+# `#[cfg(test)]` module (brace-depth tracked from the attribute line), so
+# inline unit tests are never counted as production code. Implemented in
+# python3 (like `check_no_sorry` above), not `awk` — the Nix gate image's
+# `baseToolsEnv` (nix/gate.nix) does not provision `awk`, so an `awk`-based
+# check fails closed with "command not found" on every file and reports a
+# false violation regardless of the actual source.
+check_zero_prod_unwrap_expect() {
+  if ! python3 - <<'PYEOF'
+import sys
+from pathlib import Path
+
+violations = []
+for path in sorted(Path("crates/watcher/src").rglob("*.rs")):
+    in_test = False
+    depth = 0
+    started = False
+    for lineno, raw in enumerate(path.read_text(encoding="utf-8").splitlines(), start=1):
+        if "#[cfg(test)]" in raw:
+            in_test = True
+            depth = 0
+            started = False
+            continue
+        if in_test:
+            opens = raw.count("{")
+            closes = raw.count("}")
+            if opens > 0:
+                started = True
+            depth += opens - closes
+            if started and depth <= 0:
+                in_test = False
+            continue
+        stripped = raw.strip()
+        if stripped.startswith("//"):
+            continue
+        if ".unwrap(" in raw or ".expect(" in raw:
+            violations.append(f"{path}:{lineno}: {raw}")
+
+if violations:
+    for v in violations:
+        print(v, file=sys.stderr)
+    sys.exit(1)
+sys.exit(0)
+PYEOF
+  then
+    return 1
+  fi
+  return 0
+}
+
+run_verify_readme_asp301() {
+  local readme_ok=true zero_ok=true gate_ok=true
+
+  check_readme_complete || readme_ok=false
+  check_zero_prod_unwrap_expect || zero_ok=false
+
+  run_all_checks || true
+  gate_ok=$OK
+
+  # Deliberately NOT a bare `[ a ] && [ b ] && [ c ]` statement: under
+  # `set -e`, bash's "not part of an if/while/&&/|| test" carve-out does not
+  # cover every shape of that chain in every bash build this gate runs
+  # under, so a flag that is false before the chain can abort the function
+  # before the JSON line ever prints (observed in the Nix gate container:
+  # the script exited silently instead of emitting the required flat JSON).
+  # An explicit `if` is unambiguously exempt from `errexit` on every shell.
+  local overall
+  if [ "$readme_ok" = true ] && [ "$zero_ok" = true ] && [ "$gate_ok" = true ]; then
+    overall=0
+  else
+    overall=1
+  fi
+
+  README_ASP301_OK=$([ "$overall" -eq 0 ] && echo true || echo false)
+  README_COMPLETE_OK=$readme_ok
+  ZERO_PROD_UNWRAP_EXPECT_OK=$zero_ok
+  return "$overall"
+}
+
 case "$MODE" in
   all)
     status=0
@@ -397,6 +495,13 @@ case "$MODE" in
     run_verify_live_rpc || status=$?
     printf '{"ok":%s,"chunked_rpc_ok":%s,"receipt_mpt_verified":%s,"multi_contract_reorg_cascade_ok":%s,"active_poll_live_http_ok":%s}\n' \
       "$LIVE_RPC_OK" "$CHUNKED_RPC_OK" "$RECEIPT_MPT_VERIFIED" "$MULTI_CONTRACT_REORG_CASCADE_OK" "$ACTIVE_POLL_LIVE_HTTP_OK"
+    exit "$status"
+    ;;
+  --verify-readme-asp301)
+    status=0
+    run_verify_readme_asp301 || status=$?
+    printf '{"ok":%s,"readme_complete":%s,"zero_prod_unwrap_expect":%s}\n' \
+      "$README_ASP301_OK" "$README_COMPLETE_OK" "$ZERO_PROD_UNWRAP_EXPECT_OK"
     exit "$status"
     ;;
   *)

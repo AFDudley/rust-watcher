@@ -34,6 +34,12 @@ pub enum EngineError<E> {
     /// offered — RW-004, enforced at the watcher boundary, not deferred to
     /// the store.
     InvalidProof { block_hash: BlockHash, log_index: u64 },
+    /// `rust_watcher_core_model::step` returned an action whose documented
+    /// postcondition (a non-empty `chain`) did not hold. This is a
+    /// core-model defect, never a store or proof failure, so it is kept
+    /// distinct from both: a caller that only expects `Store`/`InvalidProof`
+    /// must not silently treat a broken invariant as one of those.
+    Invariant(&'static str),
 }
 
 impl<E: std::fmt::Debug> std::fmt::Display for EngineError<E> {
@@ -43,6 +49,7 @@ impl<E: std::fmt::Debug> std::fmt::Display for EngineError<E> {
             Self::InvalidProof { block_hash, log_index } => {
                 write!(f, "proof envelope failed verification for block {:016x} log index {log_index}", block_hash.val)
             }
+            Self::Invariant(msg) => write!(f, "watcher engine invariant violated: {msg}"),
         }
     }
 }
@@ -93,13 +100,13 @@ impl<B: BlockSource, W: ContractWatcher, S: WatcherStore> WatcherEngine<B, W, S>
 
         match &result.action {
             WatcherAction::Extend => {
-                let head = result.chain.first().expect("Extend always yields a non-empty chain");
+                let head = result.chain.first().ok_or(EngineError::Invariant("step returned Extend with an empty chain"))?;
                 self.store.apply_extend(head).map_err(EngineError::Store)?;
             }
             WatcherAction::RollbackAndExtend { depth } => {
                 let removed: Vec<BlockHash> = old_chain[..*depth as usize].iter().map(|bp| bp.hash.clone()).collect();
                 self.store.rollback_blocks(&removed).map_err(EngineError::Store)?;
-                let head = result.chain.first().expect("RollbackAndExtend always yields a non-empty chain");
+                let head = result.chain.first().ok_or(EngineError::Invariant("step returned RollbackAndExtend with an empty chain"))?;
                 self.store.apply_extend(head).map_err(EngineError::Store)?;
             }
             WatcherAction::NoopDuplicate | WatcherAction::RejectGap | WatcherAction::ResumeEvent => {}
@@ -134,7 +141,7 @@ impl<B: BlockSource, W: ContractWatcher, S: WatcherStore> WatcherEngine<B, W, S>
         if advance.action != WatcherAction::ResumeEvent {
             return Ok(false);
         }
-        let new_head = advance.chain.first().expect("ResumeEvent always yields a head");
+        let new_head = advance.chain.first().ok_or(EngineError::Invariant("step returned ResumeEvent with an empty chain"))?;
         self.store
             .apply_event_progress(event, new_head.last_processed_event_index, new_head.is_complete)
             .map_err(EngineError::Store)?;
