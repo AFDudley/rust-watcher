@@ -1,0 +1,102 @@
+{
+  "id": "derived-rus-ee5",
+  "original_statement": "What must hold? State the invariant or expectation this concerns. If a core-model executes a mutation-gate then the core-model reports a result.\nWhat holds now? Describe the current, observed state. The mutation gate in scripts/gate.sh invokes GNU sed -i syntax that fails on BSD/macOS sed with invalid command code f.\nHow do you see it? Describe exactly how to observe this for yourself \u2014 the steps to reproduce, or how you would demo it. The mutation gate check reports ok equal to true, mutation_ok equal to true, and no_gnu_sed_in_gate equal to true.\nWhat constraints apply? State them in plain prose. Single CLI oracle command ONLY: bash scripts/gate.sh --verify-portable-gate returning JSON stdout with ok=true, mutation_ok=true, and no_gnu_sed_in_gate=true (exit 0). Preserve ALL existing scripts/gate.sh modes offline with zero new crates.io deps. Deliverables: (1) Replace every 'sed -i' invocation in scripts/gate.sh (specifically _run_mutation_gate_body injecting MutatedSentinel into generated.rs) with portable python3 inline file replacement so scripts/gate.sh runs identically on Linux and macOS/BSD. (2) Add --verify-portable-gate to scripts/gate.sh verifying no 'sed -i' remains in scripts/gate.sh (no_gnu_sed_in_gate=true), running run_all_checks (confirming mutation_ok=true and ok=true), and printing the required flat JSON.\nWhere does this apply? (e.g. gateway route, mobile screen, CLI verb) scripts/gate.sh\nFor the 'stratum_0' stratum: is this Work (state the acceptance) or Vacuous (state the reason it does not apply)? vacuous: No new vocabulary terms added.\nFor the 'stratum_1' stratum: is this Work (state the acceptance) or Vacuous (state the reason it does not apply)? vacuous: No new types added.\nFor the 'stratum_2' stratum: is this Work (state the acceptance) or Vacuous (state the reason it does not apply)? work: Keep Stratum 5 non-exhaustive-match mutation gate working portably on Linux and macOS.\nFor the 'stratum_3' stratum: is this Work (state the acceptance) or Vacuous (state the reason it does not apply)? vacuous: No boundary parsers modified.\nFor the 'stratum_5' stratum: is this Work (state the acceptance) or Vacuous (state the reason it does not apply)? work: Mutation gate still triggers rustc E0004 on injected MutatedSentinel.\nFor the 'stratum_6' stratum: is this Work (state the acceptance) or Vacuous (state the reason it does not apply)? work: Run bash scripts/gate.sh --verify-portable-gate inside the offline Nix gate.",
+  "restatement": "If a core-model X1 executes a mutation-gate then the core-model X1 reports a result.",
+  "restatement_clauses": [
+    {
+      "id": "g0",
+      "text": "If a core-model X1 executes a mutation-gate then the core-model X1 reports a result."
+    }
+  ],
+  "goal": "If a core-model X1 executes a mutation-gate then the core-model X1 reports a result.",
+  "acceptance_criteria": [
+    "If a core-model X1 executes a mutation-gate then the core-model X1 reports a result. (behavior #1)"
+  ],
+  "request_clauses": [
+    {
+      "id": "c1",
+      "text": "If a core-model X1 executes a mutation-gate then the core-model X1 reports a result. (behavior #1)"
+    }
+  ],
+  "acceptance_tests": [
+    {
+      "description": "If a core-model X1 executes a mutation-gate then the core-model X1 reports a result. (behavior #1)",
+      "max_runs": 1,
+      "proves": "If a core-model X1 executes a mutation-gate then the core-model X1 reports a result. via behavior check #1",
+      "restatement_clause_id": "g0",
+      "then": [
+        {
+          "field": "",
+          "observe": "exit_code",
+          "op": "eq",
+          "value": 0
+        },
+        {
+          "field": "ok",
+          "observe": "stdout_json",
+          "op": "eq",
+          "value": true
+        },
+        {
+          "field": "mutation_ok",
+          "observe": "stdout_json",
+          "op": "eq",
+          "value": true
+        },
+        {
+          "field": "no_gnu_sed_in_gate",
+          "observe": "stdout_json",
+          "op": "eq",
+          "value": true
+        }
+      ],
+      "timeout_seconds": 120,
+      "type": "behavior",
+      "when": {
+        "args": [
+          "--verify-portable-gate"
+        ],
+        "interpreter": "bash",
+        "script": "scripts/gate.sh",
+        "stdin": ""
+      },
+      "clause_id": "c1"
+    }
+  ],
+  "phase_dispositions": [
+    {
+      "form": "vacuous",
+      "phase": "stratum_0",
+      "reason": "No new vocabulary terms added."
+    },
+    {
+      "form": "vacuous",
+      "phase": "stratum_1",
+      "reason": "No new types added."
+    },
+    {
+      "acceptance": "Keep Stratum 5 non-exhaustive-match mutation gate working portably on Linux and macOS.",
+      "form": "work",
+      "phase": "stratum_2"
+    },
+    {
+      "form": "vacuous",
+      "phase": "stratum_3",
+      "reason": "No boundary parsers modified."
+    },
+    {
+      "acceptance": "Mutation gate still triggers rustc E0004 on injected MutatedSentinel.",
+      "form": "work",
+      "phase": "stratum_5"
+    },
+    {
+      "acceptance": "Run bash scripts/gate.sh --verify-portable-gate inside the offline Nix gate.",
+      "form": "work",
+      "phase": "stratum_6"
+    }
+  ],
+  "invariant_ids": [
+    "RW-000",
+    "RW-002"
+  ]
+}
