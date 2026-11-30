@@ -391,4 +391,3 @@ fn main() -> ExitCode {
         _ => usage(),
     }
 }
-

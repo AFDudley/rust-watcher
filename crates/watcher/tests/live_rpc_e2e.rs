@@ -44,7 +44,8 @@ struct SqliteFixture {
 
 impl SqliteFixture {
     fn new(name: &str) -> Self {
-        let nanos = std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH).unwrap().as_nanos();
+        let nanos =
+            std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH).unwrap_or_default().as_nanos();
         let path = std::env::temp_dir().join(format!("rus8da-live-{name}-{}-{nanos}.db", std::process::id()));
         Self::wipe(&path);
         Self { path }
@@ -56,8 +57,8 @@ impl SqliteFixture {
         let _ = std::fs::remove_file(format!("{}-shm", path.display()));
     }
 
-    fn open(&self) -> SqliteWatcherStore {
-        SqliteWatcherStore::open(&self.path).expect("opening the sqlite watcher store must succeed")
+    fn open(&self) -> Result<SqliteWatcherStore, Box<dyn std::error::Error>> {
+        Ok(SqliteWatcherStore::open(&self.path)?)
     }
 }
 
@@ -160,10 +161,10 @@ impl FakeEthNode {
     /// `chunked`: every response this node serves uses
     /// `Transfer-Encoding: chunked` instead of `Content-Length` — the
     /// capability `chunked_rpc_ok` exercises.
-    fn start(chunked: bool) -> Self {
-        let listener = TcpListener::bind("127.0.0.1:0").expect("binding a loopback listener must succeed");
-        listener.set_nonblocking(true).expect("set_nonblocking must succeed");
-        let addr = listener.local_addr().expect("local_addr must succeed");
+    fn start(chunked: bool) -> Result<Self, Box<dyn std::error::Error>> {
+        let listener = TcpListener::bind("127.0.0.1:0")?;
+        listener.set_nonblocking(true)?;
+        let addr = listener.local_addr()?;
         let stop = Arc::new(AtomicBool::new(false));
         let state = Arc::new(Mutex::new(NodeState::default()));
 
@@ -179,7 +180,7 @@ impl FakeEthNode {
             }
         });
 
-        Self { addr, stop, handle: Some(handle), state }
+        Ok(Self { addr, stop, handle: Some(handle), state })
     }
 
     fn addr(&self) -> SocketAddr {
@@ -187,20 +188,20 @@ impl FakeEthNode {
     }
 
     fn put_block(&self, height: u64, hash: u64, parent: u64, receipts: Vec<Vec<u8>>, logs: Vec<LogFixture>) {
-        let mut state = self.state.lock().unwrap();
+        let mut state = self.state.lock().unwrap_or_else(|poisoned| poisoned.into_inner());
         state.chain.insert(height, ChainBlock { hash, parent, receipts, logs });
         state.tip = state.tip.max(height);
     }
 
     /// Truncates the chain to heights `<= keep_up_to`, for a reorg test.
     fn truncate(&self, keep_up_to: u64) {
-        let mut state = self.state.lock().unwrap();
+        let mut state = self.state.lock().unwrap_or_else(|poisoned| poisoned.into_inner());
         state.chain.retain(|h, _| *h <= keep_up_to);
         state.tip = keep_up_to;
     }
 
     fn set_corrupt_receipts(&self, corrupt: bool) {
-        self.state.lock().unwrap().corrupt_receipts = corrupt;
+        self.state.lock().unwrap_or_else(|poisoned| poisoned.into_inner()).corrupt_receipts = corrupt;
     }
 }
 
@@ -276,7 +277,7 @@ fn write_http_response(stream: &mut TcpStream, status_line: &str, body: &str, ch
             let end = (pos + third).min(bytes.len());
             let part = &bytes[pos..end];
             out.push_str(&format!("{:x}\r\n", part.len()));
-            out.push_str(std::str::from_utf8(part).expect("response body is valid utf-8 JSON"));
+            out.push_str(&String::from_utf8_lossy(part));
             out.push_str("\r\n");
             pos = end;
         }
@@ -289,7 +290,7 @@ fn write_http_response(stream: &mut TcpStream, status_line: &str, body: &str, ch
 }
 
 fn dispatch(method: &str, params: &Value, state: &Arc<Mutex<NodeState>>) -> Value {
-    let state = state.lock().unwrap();
+    let state = state.lock().unwrap_or_else(|poisoned| poisoned.into_inner());
     match method {
         "eth_blockNumber" => json!(format!("0x{:x}", state.tip)),
         "eth_getBlockByNumber" => {
@@ -365,24 +366,20 @@ fn dispatch(method: &str, params: &Value, state: &Arc<Mutex<NodeState>>) -> Valu
 /// over that connection. A request to the wrong path must genuinely fail,
 /// proving the path component is load-bearing rather than ignored.
 #[test]
-fn chunked_rpc_ok() {
-    let node = FakeEthNode::start(true);
+fn chunked_rpc_ok() -> Result<(), Box<dyn std::error::Error>> {
+    let node = FakeEthNode::start(true)?;
     node.put_block(0, 500, 0, vec![b"r0".to_vec(), b"r1".to_vec()], vec![]);
 
     let good_url = format!("http://{}/rpc", node.addr());
     let watched = vec![WatchedContract { address: vec![0xAAu8; 20], kind: String::new(), start_block: 0 }];
-    let mut source = JsonRpcBlockSource::connect_multi_contract(&good_url, 50_000, watched.clone())
-        .expect("parsing a real http://host:port/path RPC URL must succeed");
-    let header = source
-        .try_next_header()
-        .expect("a chunked (Transfer-Encoding: chunked) HTTP/1.1 JSON-RPC response must decode")
-        .expect("a header must be delivered");
+    let mut source = JsonRpcBlockSource::connect_multi_contract(&good_url, 50_000, watched.clone())?;
+    let header = source.try_next_header()?.ok_or("a header must be delivered")?;
     assert_eq!(header.hash, BlockHash { val: 500 }, "the chunked-decoded eth_getBlockByNumber response must parse correctly");
 
     let wrong_url = format!("http://{}/", node.addr());
-    let mut wrong_source =
-        JsonRpcBlockSource::connect_multi_contract(&wrong_url, 50_000, watched).expect("the URL itself still parses");
+    let mut wrong_source = JsonRpcBlockSource::connect_multi_contract(&wrong_url, 50_000, watched)?;
     assert!(wrong_source.try_next_header().is_err(), "a request to the wrong HTTP path must not succeed");
+    Ok(())
 }
 
 // --- receipt_mpt_verified ------------------------------------------------------
@@ -395,8 +392,8 @@ fn chunked_rpc_ok() {
 /// root no longer matches its own `receiptsRoot` is rejected at the
 /// adapter boundary, not silently accepted.
 #[test]
-fn receipt_mpt_verified() {
-    let node = FakeEthNode::start(false);
+fn receipt_mpt_verified() -> Result<(), Box<dyn std::error::Error>> {
+    let node = FakeEthNode::start(false)?;
     let addr = vec![0x11u8; 20];
     let receipts = vec![mk_receipt(0), mk_receipt(1), mk_receipt(2)];
     let logs = vec![LogFixture {
@@ -411,9 +408,9 @@ fn receipt_mpt_verified() {
     let url = format!("http://{}/rpc", node.addr());
     let watched = vec![WatchedContract { address: addr, kind: String::new(), start_block: 0 }];
 
-    let mut source = JsonRpcBlockSource::connect_multi_contract(&url, 50_000, watched.clone()).unwrap();
-    let header = source.try_next_header().unwrap().expect("a header must be delivered");
-    let events = source.try_logs_for(&header.hash).expect("a valid, root-consistent receipt trie must be accepted");
+    let mut source = JsonRpcBlockSource::connect_multi_contract(&url, 50_000, watched.clone())?;
+    let header = source.try_next_header()?.ok_or("a header must be delivered")?;
+    let events = source.try_logs_for(&header.hash)?;
     assert_eq!(events.len(), 1, "exactly the one watched contract's log must be delivered");
     assert_eq!(events[0].proof.kind, ProofKind::Receipt);
     assert!(events[0].proof.verify(), "a real receipt-trie inclusion proof must verify");
@@ -421,10 +418,11 @@ fn receipt_mpt_verified() {
     // Tampered rejection: the node now serves a receipt list whose
     // rebuilt trie root no longer matches its own receiptsRoot.
     node.set_corrupt_receipts(true);
-    let mut source2 = JsonRpcBlockSource::connect_multi_contract(&url, 50_000, watched).unwrap();
-    let header2 = source2.try_next_header().unwrap().expect("a header must be delivered");
-    let err = source2.try_logs_for(&header2.hash).expect_err("a tampered receipt list must be rejected");
+    let mut source2 = JsonRpcBlockSource::connect_multi_contract(&url, 50_000, watched)?;
+    let header2 = source2.try_next_header()?.ok_or("a header must be delivered")?;
+    let err = source2.try_logs_for(&header2.hash).err().ok_or("a tampered receipt list must be rejected")?;
     assert!(matches!(err, RpcError::ReceiptRootMismatch), "the rejection must be a receipt-root mismatch, got {err:?}");
+    Ok(())
 }
 
 // --- multi_contract_reorg_cascade_ok -------------------------------------------
@@ -437,8 +435,8 @@ fn receipt_mpt_verified() {
 /// confirmed independently via `count_indexed_events` and
 /// `list_events`.
 #[test]
-fn multi_contract_reorg_cascade_ok() {
-    let node = FakeEthNode::start(false);
+fn multi_contract_reorg_cascade_ok() -> Result<(), Box<dyn std::error::Error>> {
+    let node = FakeEthNode::start(false)?;
     let addr_a = vec![0xA1u8; 20];
     let addr_b = vec![0xB2u8; 20];
     let watched =
@@ -458,16 +456,16 @@ fn multi_contract_reorg_cascade_ok() {
     node.put_block(3, 103, 102, mk_receipts(), mk_logs(&addr_a, &addr_b, 3));
 
     let fixture = SqliteFixture::new("multi-contract-reorg");
-    let store = fixture.open();
+    let store = fixture.open()?;
     let url = format!("http://{}/rpc", node.addr());
-    let source = JsonRpcBlockSource::connect_multi_contract(&url, 50_000, watched).unwrap();
+    let source = JsonRpcBlockSource::connect_multi_contract(&url, 50_000, watched)?;
     let mut engine = WatcherEngine::new(source, DummyContractWatcher, store);
 
-    let actions = engine.run_to_tip().expect("ingesting the initial canonical chain must succeed");
+    let actions = engine.run_to_tip()?;
     assert_eq!(actions, vec![WatcherAction::Extend; 4]);
 
-    assert_eq!(count_indexed_events(engine.store(), &BlockHash { val: 102 }).unwrap(), 2, "both watched contracts' events for block 102");
-    assert_eq!(count_indexed_events(engine.store(), &BlockHash { val: 103 }).unwrap(), 2, "both watched contracts' events for block 103");
+    assert_eq!(count_indexed_events(engine.store(), &BlockHash { val: 102 })?, 2, "both watched contracts' events for block 102");
+    assert_eq!(count_indexed_events(engine.store(), &BlockHash { val: 103 })?, 2, "both watched contracts' events for block 103");
 
     // Live fork: heights 2 and 3 are replaced by a competing fork with
     // different hashes and different derived values, for both contracts.
@@ -475,19 +473,20 @@ fn multi_contract_reorg_cascade_ok() {
     node.put_block(2, 202, 101, mk_receipts(), mk_logs(&addr_a, &addr_b, 12));
     node.put_block(3, 203, 202, mk_receipts(), mk_logs(&addr_a, &addr_b, 13));
 
-    let actions = engine.run_to_tip().expect("ingesting the fork must succeed");
+    let actions = engine.run_to_tip()?;
     assert!(actions.iter().any(|a| matches!(a, WatcherAction::RollbackAndExtend { depth: 2 })), "the fork must be a 2-block rollback: {actions:?}");
 
-    assert_eq!(count_indexed_events(engine.store(), &BlockHash { val: 102 }).unwrap(), 0, "both contracts' orphaned events must cascade away");
-    assert_eq!(count_indexed_events(engine.store(), &BlockHash { val: 103 }).unwrap(), 0, "both contracts' orphaned events must cascade away");
-    assert_eq!(count_indexed_events(engine.store(), &BlockHash { val: 202 }).unwrap(), 2, "both contracts' new fork-head events must be recorded");
-    assert_eq!(count_indexed_events(engine.store(), &BlockHash { val: 203 }).unwrap(), 2, "both contracts' new fork-head events must be recorded");
+    assert_eq!(count_indexed_events(engine.store(), &BlockHash { val: 102 })?, 0, "both contracts' orphaned events must cascade away");
+    assert_eq!(count_indexed_events(engine.store(), &BlockHash { val: 103 })?, 0, "both contracts' orphaned events must cascade away");
+    assert_eq!(count_indexed_events(engine.store(), &BlockHash { val: 202 })?, 2, "both contracts' new fork-head events must be recorded");
+    assert_eq!(count_indexed_events(engine.store(), &BlockHash { val: 203 })?, 2, "both contracts' new fork-head events must be recorded");
 
-    let mut contracts: Vec<Vec<u8>> = engine.store().list_events(&BlockHash { val: 202 }).unwrap().into_iter().map(|e| e.contract).collect();
+    let mut contracts: Vec<Vec<u8>> = engine.store().list_events(&BlockHash { val: 202 })?.into_iter().map(|e| e.contract).collect();
     contracts.sort();
     let mut expected = vec![addr_a, addr_b];
     expected.sort();
     assert_eq!(contracts, expected, "the surviving fork-head block must carry an event for each watched contract, not just one");
+    Ok(())
 }
 
 // --- active_poll_live_http_ok ---------------------------------------------------
@@ -501,8 +500,8 @@ fn multi_contract_reorg_cascade_ok() {
 /// `GET /events` HTTP endpoint until both watched contracts' events show
 /// up.
 #[test]
-fn active_poll_live_http_ok() {
-    let node = FakeEthNode::start(false);
+fn active_poll_live_http_ok() -> Result<(), Box<dyn std::error::Error>> {
+    let node = FakeEthNode::start(false)?;
     let addr_a = vec![0xC3u8; 20];
     let addr_b = vec![0xD4u8; 20];
     let receipts = vec![mk_receipt(0), mk_receipt(1)];
@@ -519,7 +518,7 @@ fn active_poll_live_http_ok() {
         .args([
             "serve",
             "--db",
-            db.path.to_str().expect("scratch db path is valid utf-8"),
+            db.path.to_str().ok_or("scratch db path is valid utf-8")?,
             "--listen",
             "127.0.0.1:0",
             "--mode",
@@ -535,33 +534,33 @@ fn active_poll_live_http_ok() {
         ])
         .stdout(Stdio::piped())
         .stderr(Stdio::piped())
-        .spawn()
-        .expect("spawning the compiled rust-watcher binary must succeed");
+        .spawn()?;
 
-    let stdout = child.stdout.take().expect("child stdout was piped");
+    let stdout = child.stdout.take().ok_or("child stdout was piped")?;
     let mut reader = BufReader::new(stdout);
     let mut line = String::new();
-    reader.read_line(&mut line).expect("reading the BOUND_ADDR= line from rust-watcher serve");
-    let server_addr = line.trim().strip_prefix("BOUND_ADDR=").unwrap_or_else(|| panic!("expected a BOUND_ADDR= line, got: {line:?}")).to_string();
+    reader.read_line(&mut line)?;
+    let server_addr =
+        line.trim().strip_prefix("BOUND_ADDR=").ok_or_else(|| format!("expected a BOUND_ADDR= line, got: {line:?}"))?.to_string();
 
-    let get_events = |contract_hex: &str| -> Vec<Value> {
-        let mut stream = TcpStream::connect(&server_addr).expect("connecting to the live server must succeed");
+    let get_events = |contract_hex: &str| -> Result<Vec<Value>, Box<dyn std::error::Error>> {
+        let mut stream = TcpStream::connect(&server_addr)?;
         stream.set_nodelay(true).ok();
         let req = format!("GET /events?contract={contract_hex} HTTP/1.1\r\nHost: localhost\r\nConnection: close\r\n\r\n");
-        stream.write_all(req.as_bytes()).expect("writing the request must succeed");
+        stream.write_all(req.as_bytes())?;
         let mut buf = Vec::new();
-        stream.read_to_end(&mut buf).expect("reading the response must succeed");
+        stream.read_to_end(&mut buf)?;
         let text = String::from_utf8_lossy(&buf).into_owned();
         let (_head, body) = text.split_once("\r\n\r\n").unwrap_or((text.as_str(), "{}"));
         let parsed: Value = serde_json::from_str(body).unwrap_or(json!({"events": []}));
-        parsed["events"].as_array().cloned().unwrap_or_default()
+        Ok(parsed["events"].as_array().cloned().unwrap_or_default())
     };
 
     let deadline = Instant::now() + Duration::from_secs(10);
     let (mut events_a, mut events_b) = (Vec::new(), Vec::new());
     while Instant::now() < deadline {
-        events_a = get_events(&hex::encode(&addr_a));
-        events_b = get_events(&hex::encode(&addr_b));
+        events_a = get_events(&hex::encode(&addr_a))?;
+        events_b = get_events(&hex::encode(&addr_b))?;
         if !events_a.is_empty() && !events_b.is_empty() {
             break;
         }
@@ -573,4 +572,5 @@ fn active_poll_live_http_ok() {
 
     assert!(!events_a.is_empty(), "the background active poller must have indexed watched contract A's event via the live HTTP server");
     assert!(!events_b.is_empty(), "the background active poller must have indexed watched contract B's event via the live HTTP server");
+    Ok(())
 }

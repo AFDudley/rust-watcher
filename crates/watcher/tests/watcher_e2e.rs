@@ -129,7 +129,7 @@ struct SqliteFixture {
 
 impl SqliteFixture {
     fn new(name: &str) -> Self {
-        let nanos = std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH).unwrap().as_nanos();
+        let nanos = std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH).map(|d| d.as_nanos()).unwrap_or_default();
         let path = std::env::temp_dir().join(format!("rus319-watcher-{name}-{}-{nanos}.db", std::process::id()));
         Self::wipe(&path);
         Self { path }
@@ -141,8 +141,8 @@ impl SqliteFixture {
         let _ = std::fs::remove_file(format!("{}-shm", path.display()));
     }
 
-    fn open(&self) -> SqliteWatcherStore {
-        SqliteWatcherStore::open(&self.path).expect("opening the sqlite watcher store must succeed")
+    fn open(&self) -> Result<SqliteWatcherStore, Box<dyn std::error::Error>> {
+        Ok(SqliteWatcherStore::open(&self.path)?)
     }
 }
 
@@ -154,33 +154,41 @@ impl Drop for SqliteFixture {
 
 // --- extend_ok ------------------------------------------------------------
 
-fn assert_extend_scenario<S: WatcherStore>(store: S) {
+fn assert_extend_scenario<S: WatcherStore>(store: S) -> Result<(), Box<dyn std::error::Error>>
+where
+    S::Error: std::error::Error + 'static,
+{
     let mut source = FakeBlockSource::new();
     source.push_header(hdr(1, 0, 1));
     source.push_header(hdr(2, 1, 2));
     source.push_header(hdr(3, 2, 3));
 
     let mut engine = WatcherEngine::new(source, DummyContractWatcher, store);
-    let actions = engine.run_to_tip().expect("run_to_tip must succeed with no events");
+    let actions = engine.run_to_tip()?;
     assert_eq!(actions, vec![WatcherAction::Extend, WatcherAction::Extend, WatcherAction::Extend]);
 
-    let chain = engine.store().load_chain().expect("load_chain must succeed");
+    let chain = engine.store().load_chain()?;
     assert_eq!(chain.len(), 3, "extending three headers must persist three block_progress rows");
     assert_eq!(chain[0].hash, BlockHash { val: 3 }, "the head must be the most recently extended block");
     assert_eq!(chain[0].number, 3);
     assert!(chain[0].is_complete, "a zero-event block is immediately complete");
+    Ok(())
 }
 
 #[test]
-fn extend_ok() {
-    assert_extend_scenario(InMemoryWatcherStore::new());
+fn extend_ok() -> Result<(), Box<dyn std::error::Error>> {
+    assert_extend_scenario(InMemoryWatcherStore::new())?;
     let fixture = SqliteFixture::new("extend");
-    assert_extend_scenario(fixture.open());
+    assert_extend_scenario(fixture.open()?)?;
+    Ok(())
 }
 
 // --- crash_resume_ok --------------------------------------------------------
 
-fn assert_crash_resume_scenario<S: WatcherStore>(store: S) {
+fn assert_crash_resume_scenario<S: WatcherStore>(store: S) -> Result<(), Box<dyn std::error::Error>>
+where
+    S::Error: std::error::Error + 'static,
+{
     let head = BlockHash { val: 100 };
     let events: Vec<IndexedEvent> = (0..3).map(|i| mk_event(100, 7, i, 10 + i as u8)).collect();
 
@@ -188,13 +196,13 @@ fn assert_crash_resume_scenario<S: WatcherStore>(store: S) {
     source.set_logs(&head, events.clone());
     let mut engine = WatcherEngine::new(source, DummyContractWatcher, store);
 
-    engine.index_block(hdr(100, 0, 7)).expect("index_block must succeed");
+    engine.index_block(hdr(100, 0, 7))?;
 
     // "Engine A" processes exactly one event, then crashes: drop it without
     // draining the rest.
-    let processed_first = engine.process_one_event(&head).expect("process_one_event must succeed");
+    let processed_first = engine.process_one_event(&head)?;
     assert!(processed_first, "the first event must be processed");
-    let after_first = engine.store().list_events(&head).expect("list_events must succeed");
+    let after_first = engine.store().list_events(&head)?;
     assert_eq!(after_first.len(), 1, "exactly one event must be recorded before the simulated crash");
     let store_after_crash = engine.into_store();
 
@@ -203,30 +211,35 @@ fn assert_crash_resume_scenario<S: WatcherStore>(store: S) {
     let mut source_b = FakeBlockSource::new();
     source_b.set_logs(&head, events);
     let mut engine_b = WatcherEngine::new(source_b, DummyContractWatcher, store_after_crash);
-    let drained = engine_b.drain_pending_events(&head).expect("drain_pending_events must succeed");
+    let drained = engine_b.drain_pending_events(&head)?;
     assert_eq!(drained, 2, "resuming must process exactly the two remaining events");
 
-    let all_events = engine_b.store().list_events(&head).expect("list_events must succeed");
+    let all_events = engine_b.store().list_events(&head)?;
     assert_eq!(all_events.len(), 3, "no event may be duplicated or skipped across the crash");
     let mut indices: Vec<u64> = all_events.iter().map(|e| e.log_index).collect();
     indices.sort_unstable();
     assert_eq!(indices, vec![0, 1, 2]);
 
-    let chain = engine_b.store().load_chain().expect("load_chain must succeed");
+    let chain = engine_b.store().load_chain()?;
     assert!(chain[0].is_complete, "the block must be complete once every event is processed");
     assert_eq!(chain[0].last_processed_event_index, 3);
+    Ok(())
 }
 
 #[test]
-fn crash_resume_ok() {
-    assert_crash_resume_scenario(InMemoryWatcherStore::new());
+fn crash_resume_ok() -> Result<(), Box<dyn std::error::Error>> {
+    assert_crash_resume_scenario(InMemoryWatcherStore::new())?;
     let fixture = SqliteFixture::new("crash-resume");
-    assert_crash_resume_scenario(fixture.open());
+    assert_crash_resume_scenario(fixture.open()?)?;
+    Ok(())
 }
 
 // --- reorg_cascade_ok -------------------------------------------------------
 
-fn assert_reorg_cascade_scenario<S: WatcherStore>(store: S) {
+fn assert_reorg_cascade_scenario<S: WatcherStore>(store: S) -> Result<(), Box<dyn std::error::Error>>
+where
+    S::Error: std::error::Error + 'static,
+{
     let a2 = BlockHash { val: 202 };
     let a3 = BlockHash { val: 203 };
     let b2 = BlockHash { val: 302 };
@@ -237,49 +250,51 @@ fn assert_reorg_cascade_scenario<S: WatcherStore>(store: S) {
     source.set_logs(&b2, vec![mk_event(302, 2, 0, 3)]);
 
     let mut engine = WatcherEngine::new(source, DummyContractWatcher, store);
-    engine.index_block_and_drain(hdr(201, 0, 1)).unwrap();
-    engine.index_block_and_drain(hdr(202, 201, 2)).unwrap();
-    engine.index_block_and_drain(hdr(203, 202, 3)).unwrap();
+    engine.index_block_and_drain(hdr(201, 0, 1))?;
+    engine.index_block_and_drain(hdr(202, 201, 2))?;
+    engine.index_block_and_drain(hdr(203, 202, 3))?;
 
     // Every block so far has one event, so every block must have exactly
     // one derived event/state row before the fork lands.
-    assert_eq!(engine.store().list_events(&a2).unwrap().len(), 1);
-    assert_eq!(engine.store().list_events(&a3).unwrap().len(), 1);
+    assert_eq!(engine.store().list_events(&a2)?.len(), 1);
+    assert_eq!(engine.store().list_events(&a3)?.len(), 1);
 
     // A competing block at height 2, same parent as a2 but a different
     // hash, forces a multi-block rollback past a3 and a2.
-    let action = engine.index_block_and_drain(hdr(302, 201, 2)).expect("the fork header must be accepted");
+    let action = engine.index_block_and_drain(hdr(302, 201, 2))?;
     assert_eq!(action, WatcherAction::RollbackAndExtend { depth: 2 });
 
-    let chain = engine.store().load_chain().unwrap();
+    let chain = engine.store().load_chain()?;
     assert_eq!(chain[0].hash, b2, "the new fork head must be canonical");
     assert_eq!(chain.len(), 2, "only the common ancestor (201) and the new fork head (302) remain");
 
     // RW-001/RW-003: every event/state row derived from the rolled-back
     // a2/a3 blocks must be gone, cascaded away by their block_progress
     // rows being deleted.
-    assert!(engine.store().list_events(&a2).unwrap().is_empty(), "a2's derived events must be cascaded away");
-    assert!(engine.store().list_events(&a3).unwrap().is_empty(), "a3's derived events must be cascaded away");
-    assert_eq!(engine.store().list_events(&b2).unwrap().len(), 1, "the new fork head's own event must be recorded");
+    assert!(engine.store().list_events(&a2)?.is_empty(), "a2's derived events must be cascaded away");
+    assert!(engine.store().list_events(&a3)?.is_empty(), "a3's derived events must be cascaded away");
+    assert_eq!(engine.store().list_events(&b2)?.len(), 1, "the new fork head's own event must be recorded");
 
-    let checkpoint = engine.export_checkpoint(1).unwrap();
+    let checkpoint = engine.export_checkpoint(1)?;
     assert!(
         checkpoint.state_entries.iter().all(|e| e.block_hash != a2 && e.block_hash != a3),
         "no state entry derived from a rolled-back block may survive the reorg",
     );
+    Ok(())
 }
 
 #[test]
-fn reorg_cascade_ok() {
-    assert_reorg_cascade_scenario(InMemoryWatcherStore::new());
+fn reorg_cascade_ok() -> Result<(), Box<dyn std::error::Error>> {
+    assert_reorg_cascade_scenario(InMemoryWatcherStore::new())?;
     let fixture = SqliteFixture::new("reorg-cascade");
-    assert_reorg_cascade_scenario(fixture.open());
+    assert_reorg_cascade_scenario(fixture.open()?)?;
+    Ok(())
 }
 
 // --- proof_envelope_ok -------------------------------------------------------
 
 #[test]
-fn proof_envelope_ok() {
+fn proof_envelope_ok() -> Result<(), Box<dyn std::error::Error>> {
     let key = vec![1u8, 2];
     let value = vec![3u8, 4];
     let (root, proof_nodes) = build_leaf_proof(&key, &value);
@@ -297,12 +312,16 @@ fn proof_envelope_ok() {
     // Engine-level: a tampered proof is rejected at the watcher boundary
     // before any state is derived from it, and the attempt leaves nothing
     // recorded behind.
-    assert_tampered_proof_is_rejected_at_the_boundary(InMemoryWatcherStore::new());
+    assert_tampered_proof_is_rejected_at_the_boundary(InMemoryWatcherStore::new())?;
     let fixture = SqliteFixture::new("proof-envelope");
-    assert_tampered_proof_is_rejected_at_the_boundary(fixture.open());
+    assert_tampered_proof_is_rejected_at_the_boundary(fixture.open()?)?;
+    Ok(())
 }
 
-fn assert_tampered_proof_is_rejected_at_the_boundary<S: WatcherStore>(store: S) {
+fn assert_tampered_proof_is_rejected_at_the_boundary<S: WatcherStore>(store: S) -> Result<(), Box<dyn std::error::Error>>
+where
+    S::Error: std::error::Error + 'static,
+{
     let head = BlockHash { val: 900 };
     let mut bad_event = mk_event(900, 1, 0, 5);
     bad_event.proof.value = vec![255, 255, 255];
@@ -311,30 +330,40 @@ fn assert_tampered_proof_is_rejected_at_the_boundary<S: WatcherStore>(store: S) 
     let mut source = FakeBlockSource::new();
     source.set_logs(&head, vec![bad_event]);
     let mut engine = WatcherEngine::new(source, DummyContractWatcher, store);
-    engine.index_block(hdr(900, 0, 1)).expect("indexing the header itself must still succeed");
+    engine.index_block(hdr(900, 0, 1))?;
 
-    let err = engine.process_one_event(&head).expect_err("a tampered proof must be rejected");
+    let result = engine.process_one_event(&head);
+    let err = result.err().ok_or("a tampered proof must be rejected")?;
     assert!(matches!(err, rust_watcher::EngineError::InvalidProof { .. }));
-    assert!(engine.store().list_events(&head).unwrap().is_empty(), "no event may be persisted once its proof fails verification");
+    assert!(engine.store().list_events(&head)?.is_empty(), "no event may be persisted once its proof fails verification");
+    Ok(())
 }
 
 // --- checkpoint_ok -----------------------------------------------------------
 
-fn populate_for_checkpoint<S: WatcherStore>(store: S) -> WatcherEngine<FakeBlockSource, DummyContractWatcher, S> {
+fn populate_for_checkpoint<S: WatcherStore>(
+    store: S,
+) -> Result<WatcherEngine<FakeBlockSource, DummyContractWatcher, S>, Box<dyn std::error::Error>>
+where
+    S::Error: std::error::Error + 'static,
+{
     let h1 = BlockHash { val: 1 };
     let h2 = BlockHash { val: 2 };
     let mut source = FakeBlockSource::new();
     source.set_logs(&h1, vec![mk_event(1, 1, 0, 1)]);
     source.set_logs(&h2, vec![mk_event(2, 2, 0, 2)]);
     let mut engine = WatcherEngine::new(source, DummyContractWatcher, store);
-    engine.index_block_and_drain(hdr(1, 0, 1)).unwrap();
-    engine.index_block_and_drain(hdr(2, 1, 2)).unwrap();
-    engine
+    engine.index_block_and_drain(hdr(1, 0, 1))?;
+    engine.index_block_and_drain(hdr(2, 1, 2))?;
+    Ok(engine)
 }
 
-fn assert_checkpoint_scenario<S: WatcherStore>(source_store: S, target_store: S) {
-    let source_engine = populate_for_checkpoint(source_store);
-    let snapshot = source_engine.export_checkpoint(42).expect("export_checkpoint must succeed");
+fn assert_checkpoint_scenario<S: WatcherStore>(source_store: S, target_store: S) -> Result<(), Box<dyn std::error::Error>>
+where
+    S::Error: std::error::Error + 'static,
+{
+    let source_engine = populate_for_checkpoint(source_store)?;
+    let snapshot = source_engine.export_checkpoint(42)?;
     assert!(snapshot.verify(), "a freshly exported snapshot must verify");
     assert_eq!(snapshot.head_hash, BlockHash { val: 2 });
     assert_eq!(snapshot.progress.len(), 2);
@@ -343,11 +372,11 @@ fn assert_checkpoint_scenario<S: WatcherStore>(source_store: S, target_store: S)
     // Round-trip: importing into a fresh store of the same kind must
     // reproduce the same chain and state.
     let mut target = WatcherEngine::new(FakeBlockSource::new(), DummyContractWatcher, target_store);
-    target.import_checkpoint(&snapshot).expect("importing a valid snapshot must succeed");
-    let imported_chain = target.store().load_chain().unwrap();
+    target.import_checkpoint(&snapshot)?;
+    let imported_chain = target.store().load_chain()?;
     assert_eq!(imported_chain.len(), 2);
     assert_eq!(imported_chain[0].hash, BlockHash { val: 2 });
-    let reexported = target.export_checkpoint(42).unwrap();
+    let reexported = target.export_checkpoint(42)?;
     assert_eq!(reexported.state_entries.len(), snapshot.state_entries.len());
 
     // Tampered snapshot: mutate a field without recomputing snapshot_hash.
@@ -363,14 +392,16 @@ fn assert_checkpoint_scenario<S: WatcherStore>(source_store: S, target_store: S)
     let mut victim = WatcherEngine::new(FakeBlockSource::new(), DummyContractWatcher, InMemoryWatcherStore::new());
     let err = victim.import_checkpoint(&tampered);
     assert!(err.is_err(), "a tampered checkpoint snapshot must be rejected");
+    Ok(())
 }
 
 #[test]
-fn checkpoint_ok() {
-    assert_checkpoint_scenario(InMemoryWatcherStore::new(), InMemoryWatcherStore::new());
+fn checkpoint_ok() -> Result<(), Box<dyn std::error::Error>> {
+    assert_checkpoint_scenario(InMemoryWatcherStore::new(), InMemoryWatcherStore::new())?;
     let source_fixture = SqliteFixture::new("checkpoint-src");
     let target_fixture = SqliteFixture::new("checkpoint-dst");
-    assert_checkpoint_scenario(source_fixture.open(), target_fixture.open());
+    assert_checkpoint_scenario(source_fixture.open()?, target_fixture.open()?)?;
+    Ok(())
 }
 
 // --- sqlite_cascade_ok --------------------------------------------------------
@@ -381,9 +412,9 @@ fn checkpoint_ok() {
 /// but confirmed by direct re-query after `rollback_blocks` runs its single
 /// `DELETE FROM block_progress`.
 #[test]
-fn sqlite_cascade_ok() {
+fn sqlite_cascade_ok() -> Result<(), Box<dyn std::error::Error>> {
     let fixture = SqliteFixture::new("sqlite-cascade");
-    let mut store = fixture.open();
+    let mut store = fixture.open()?;
 
     let orphan = rust_watcher::BlockProgress {
         hash: BlockHash { val: 501 },
@@ -394,22 +425,20 @@ fn sqlite_cascade_ok() {
         is_complete: true,
         is_pruned: false,
     };
-    store.apply_extend(&orphan).expect("apply_extend must succeed");
+    store.apply_extend(&orphan)?;
     let event = mk_event(501, 1, 0, 9);
-    store.apply_event_progress(&event, 1, true).expect("apply_event_progress must succeed");
-    store
-        .upsert_state(&[StateEntry { block_hash: BlockHash { val: 501 }, contract: vec![1], key: vec![2], value: vec![3] }])
-        .expect("upsert_state must succeed");
+    store.apply_event_progress(&event, 1, true)?;
+    store.upsert_state(&[StateEntry { block_hash: BlockHash { val: 501 }, contract: vec![1], key: vec![2], value: vec![3] }])?;
 
-    assert_eq!(store.list_events(&orphan.hash).unwrap().len(), 1, "the event must be recorded before rollback");
-    let before = store.export_checkpoint(1).unwrap();
+    assert_eq!(store.list_events(&orphan.hash)?.len(), 1, "the event must be recorded before rollback");
+    let before = store.export_checkpoint(1)?;
     assert_eq!(before.state_entries.len(), 1, "the state entry must be recorded before rollback");
 
-    store.rollback_blocks(&[orphan.hash.clone()]).expect("rollback_blocks must succeed");
+    store.rollback_blocks(&[orphan.hash.clone()])?;
 
-    assert!(store.load_chain().unwrap().is_empty(), "the block_progress row itself must be gone");
+    assert!(store.load_chain()?.is_empty(), "the block_progress row itself must be gone");
     assert!(
-        store.list_events(&orphan.hash).unwrap().is_empty(),
+        store.list_events(&orphan.hash)?.is_empty(),
         "ON DELETE CASCADE must have removed the orphaned indexed_event row",
     );
     let after = store.export_checkpoint(1);
@@ -429,10 +458,11 @@ fn sqlite_cascade_ok() {
         is_complete: true,
         is_pruned: false,
     };
-    store.apply_extend(&fresh).unwrap();
-    let after_fresh = store.export_checkpoint(1).unwrap();
+    store.apply_extend(&fresh)?;
+    let after_fresh = store.export_checkpoint(1)?;
     assert!(
         after_fresh.state_entries.is_empty(),
         "no contract_state row derived from the cascaded block_hash may remain reachable",
     );
+    Ok(())
 }

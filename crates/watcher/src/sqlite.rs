@@ -165,8 +165,11 @@ fn block_progress_from_row(row: &rusqlite::Row<'_>) -> rusqlite::Result<BlockPro
     })
 }
 
-#[allow(clippy::type_complexity)]
-fn indexed_event_from_raw(
+/// Raw column values read back from the `indexed_event` table, before
+/// decoding into the domain [`IndexedEvent`] type. A private carrier so
+/// [`indexed_event_from_raw`] takes a single struct parameter instead of
+/// the 13 positional scalars `clippy::too_many_arguments` flags.
+struct RawEventRow {
     block_hash: i64,
     log_index: i64,
     block_number: i64,
@@ -180,24 +183,26 @@ fn indexed_event_from_raw(
     proof_value: Vec<u8>,
     proof_nodes_json: String,
     proof_commitment_hash: Vec<u8>,
-) -> Result<IndexedEvent, SqliteError> {
-    let bh = BlockHash { val: i64_to_hash(block_hash) };
+}
+
+fn indexed_event_from_raw(row: RawEventRow) -> Result<IndexedEvent, SqliteError> {
+    let bh = BlockHash { val: i64_to_hash(row.block_hash) };
     Ok(IndexedEvent {
         block_hash: bh.clone(),
-        block_number: block_number as u64,
-        tx_hash,
-        log_index: log_index as u64,
-        contract,
-        topic0,
-        data,
+        block_number: row.block_number as u64,
+        tx_hash: row.tx_hash,
+        log_index: row.log_index as u64,
+        contract: row.contract,
+        topic0: row.topic0,
+        data: row.data,
         proof: ProofEnvelope::from_parts(
             bh,
-            proof_kind_from_text(&proof_kind)?,
-            blob32(&proof_root)?,
-            proof_key,
-            proof_value,
-            decode_proof_nodes(&proof_nodes_json)?,
-            blob32(&proof_commitment_hash)?,
+            proof_kind_from_text(&row.proof_kind)?,
+            blob32(&row.proof_root)?,
+            row.proof_key,
+            row.proof_value,
+            decode_proof_nodes(&row.proof_nodes_json)?,
+            blob32(&row.proof_commitment_hash)?,
         ),
     })
 }
@@ -295,25 +300,25 @@ impl WatcherStore for SqliteWatcherStore {
              FROM indexed_event WHERE block_hash = ?1 ORDER BY log_index ASC",
         )?;
         let rows = stmt.query_map(params![hash_to_i64(block_hash.val)], |row| {
-            Ok((
-                row.get::<_, i64>(0)?,
-                row.get::<_, i64>(1)?,
-                row.get::<_, i64>(2)?,
-                row.get::<_, Vec<u8>>(3)?,
-                row.get::<_, Vec<u8>>(4)?,
-                row.get::<_, Vec<u8>>(5)?,
-                row.get::<_, Vec<u8>>(6)?,
-                row.get::<_, String>(7)?,
-                row.get::<_, Vec<u8>>(8)?,
-                row.get::<_, Vec<u8>>(9)?,
-                row.get::<_, Vec<u8>>(10)?,
-                row.get::<_, String>(11)?,
-                row.get::<_, Vec<u8>>(12)?,
-            ))
+            Ok(RawEventRow {
+                block_hash: row.get(0)?,
+                log_index: row.get(1)?,
+                block_number: row.get(2)?,
+                tx_hash: row.get(3)?,
+                contract: row.get(4)?,
+                topic0: row.get(5)?,
+                data: row.get(6)?,
+                proof_kind: row.get(7)?,
+                proof_root: row.get(8)?,
+                proof_key: row.get(9)?,
+                proof_value: row.get(10)?,
+                proof_nodes_json: row.get(11)?,
+                proof_commitment_hash: row.get(12)?,
+            })
         })?;
         rows.collect::<Result<Vec<_>, _>>()?
             .into_iter()
-            .map(|(bh, li, bn, tx, c, t0, d, pk, pr, pkey, pv, pn, pc)| indexed_event_from_raw(bh, li, bn, tx, c, t0, d, pk, pr, pkey, pv, pn, pc))
+            .map(indexed_event_from_raw)
             .collect()
     }
 

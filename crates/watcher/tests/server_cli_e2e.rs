@@ -62,7 +62,7 @@ struct DbFixture {
 
 impl DbFixture {
     fn new(name: &str) -> Self {
-        let nanos = std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH).unwrap().as_nanos();
+        let nanos = std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH).unwrap_or_default().as_nanos();
         let path = std::env::temp_dir().join(format!("rusca2-watcher-{name}-{}-{nanos}.db", std::process::id()));
         Self::wipe(&path);
         Self { path }
@@ -89,28 +89,28 @@ struct TestServer {
 }
 
 impl TestServer {
-    fn start(db_path: &Path, mode: &str) -> Self {
+    fn start(db_path: &Path, mode: &str) -> Result<Self, Box<dyn std::error::Error>> {
         let bin = env!("CARGO_BIN_EXE_rust-watcher");
         let mut child = Command::new(bin)
-            .args(["serve", "--db", db_path.to_str().expect("scratch db path is valid utf-8"), "--listen", "127.0.0.1:0", "--mode", mode])
+            .args(["serve", "--db", db_path.to_str().ok_or("scratch db path is valid utf-8")?, "--listen", "127.0.0.1:0", "--mode", mode])
             .stdout(Stdio::piped())
             .stderr(Stdio::piped())
             .spawn()
-            .expect("spawning the compiled rust-watcher binary must succeed");
+            .map_err(|e| format!("spawning the compiled rust-watcher binary must succeed: {e}"))?;
 
-        let stdout = child.stdout.take().expect("child stdout was piped");
+        let stdout = child.stdout.take().ok_or("child stdout was piped")?;
         let mut reader = BufReader::new(stdout);
         let mut line = String::new();
-        reader.read_line(&mut line).expect("reading the BOUND_ADDR= line from rust-watcher serve");
-        let addr = line.trim().strip_prefix("BOUND_ADDR=").unwrap_or_else(|| panic!("expected a BOUND_ADDR= line, got: {line:?}")).to_string();
+        reader.read_line(&mut line).map_err(|e| format!("reading the BOUND_ADDR= line from rust-watcher serve: {e}"))?;
+        let addr = line.trim().strip_prefix("BOUND_ADDR=").ok_or_else(|| format!("expected a BOUND_ADDR= line, got: {line:?}"))?.to_string();
 
-        TestServer { child, addr }
+        Ok(TestServer { child, addr })
     }
 
     /// Sends one HTTP/1.1 request over a fresh connection (the server
     /// always replies `Connection: close`) and returns `(status, body)`.
-    fn request(&self, method: &str, path: &str, body: Option<&str>) -> (u16, String) {
-        let mut stream = TcpStream::connect(&self.addr).expect("connecting to the test server must succeed");
+    fn request(&self, method: &str, path: &str, body: Option<&str>) -> Result<(u16, String), Box<dyn std::error::Error>> {
+        let mut stream = TcpStream::connect(&self.addr).map_err(|e| format!("connecting to the test server must succeed: {e}"))?;
         stream.set_nodelay(true).ok();
         let body_bytes = body.unwrap_or_default().as_bytes();
         let mut req = format!("{method} {path} HTTP/1.1\r\nHost: localhost\r\nConnection: close\r\n");
@@ -118,15 +118,15 @@ impl TestServer {
             req.push_str(&format!("Content-Type: application/json\r\nContent-Length: {}\r\n", body_bytes.len()));
         }
         req.push_str("\r\n");
-        stream.write_all(req.as_bytes()).expect("writing the request must succeed");
-        stream.write_all(body_bytes).expect("writing the request body must succeed");
+        stream.write_all(req.as_bytes()).map_err(|e| format!("writing the request must succeed: {e}"))?;
+        stream.write_all(body_bytes).map_err(|e| format!("writing the request body must succeed: {e}"))?;
 
         let mut buf = Vec::new();
-        stream.read_to_end(&mut buf).expect("reading the response must succeed");
+        stream.read_to_end(&mut buf).map_err(|e| format!("reading the response must succeed: {e}"))?;
         let text = String::from_utf8_lossy(&buf).into_owned();
         let (head, resp_body) = text.split_once("\r\n\r\n").unwrap_or((text.as_str(), ""));
         let status: u16 = head.lines().next().and_then(|l| l.split_whitespace().nth(1)).and_then(|s| s.parse().ok()).unwrap_or(0);
-        (status, resp_body.to_string())
+        Ok((status, resp_body.to_string()))
     }
 }
 
@@ -137,7 +137,7 @@ impl Drop for TestServer {
     }
 }
 
-fn run_cli(args: &[&str], stdin: &[u8]) -> (i32, String, String) {
+fn run_cli(args: &[&str], stdin: &[u8]) -> Result<(i32, String, String), Box<dyn std::error::Error>> {
     let bin = env!("CARGO_BIN_EXE_rust-watcher");
     let mut child = Command::new(bin)
         .args(args)
@@ -145,10 +145,10 @@ fn run_cli(args: &[&str], stdin: &[u8]) -> (i32, String, String) {
         .stdout(Stdio::piped())
         .stderr(Stdio::piped())
         .spawn()
-        .expect("spawning the compiled rust-watcher binary must succeed");
-    child.stdin.take().expect("child stdin was piped").write_all(stdin).expect("writing to child stdin must succeed");
-    let output = child.wait_with_output().expect("waiting on the child process must succeed");
-    (output.status.code().unwrap_or(-1), String::from_utf8_lossy(&output.stdout).into_owned(), String::from_utf8_lossy(&output.stderr).into_owned())
+        .map_err(|e| format!("spawning the compiled rust-watcher binary must succeed: {e}"))?;
+    child.stdin.take().ok_or("child stdin was piped")?.write_all(stdin).map_err(|e| format!("writing to child stdin must succeed: {e}"))?;
+    let output = child.wait_with_output().map_err(|e| format!("waiting on the child process must succeed: {e}"))?;
+    Ok((output.status.code().unwrap_or(-1), String::from_utf8_lossy(&output.stdout).into_owned(), String::from_utf8_lossy(&output.stderr).into_owned()))
 }
 
 // --- http_logs_ok --------------------------------------------------------------
@@ -159,33 +159,33 @@ fn run_cli(args: &[&str], stdin: &[u8]) -> (i32, String, String) {
 /// and both query endpoints return exactly the expected, correctly
 /// block-number/log-index-ordered, contract-filtered rows.
 #[test]
-fn http_logs_ok() {
+fn http_logs_ok() -> Result<(), Box<dyn std::error::Error>> {
     let db = DbFixture::new("http-logs");
-    let server = TestServer::start(&db.path, "active");
+    let server = TestServer::start(&db.path, "active")?;
 
-    let (status, body) = server.request("GET", "/health", None);
+    let (status, body) = server.request("GET", "/health", None)?;
     assert_eq!(status, 200, "GET /health: {body}");
-    assert_eq!(serde_json::from_str::<Value>(&body).unwrap()["mode"], "active");
+    assert_eq!(serde_json::from_str::<Value>(&body)?["mode"], "active");
 
     let block0 = index_block_body(100, 0, 0, vec![event_dto(0, b"k0", b"v0")]);
-    let (status, body) = server.request("POST", "/index-block", Some(&block0));
+    let (status, body) = server.request("POST", "/index-block", Some(&block0))?;
     assert_eq!(status, 200, "indexing block 0: {body}");
-    assert_eq!(serde_json::from_str::<Value>(&body).unwrap()["action"], "extend");
+    assert_eq!(serde_json::from_str::<Value>(&body)?["action"], "extend");
 
     let block1 = index_block_body(101, 100, 1, vec![event_dto(0, b"k1a", b"v1a"), event_dto(1, b"k1b", b"v1b")]);
-    let (status, body) = server.request("POST", "/index-block", Some(&block1));
+    let (status, body) = server.request("POST", "/index-block", Some(&block1))?;
     assert_eq!(status, 200, "indexing block 1: {body}");
 
-    let (status, body) = server.request("GET", "/latest-block", None);
+    let (status, body) = server.request("GET", "/latest-block", None)?;
     assert_eq!(status, 200);
-    let latest: Value = serde_json::from_str(&body).unwrap();
+    let latest: Value = serde_json::from_str(&body)?;
     assert_eq!(latest["number"], 1);
     assert_eq!(latest["hash"], 101);
 
-    let (status, body) = server.request("GET", "/v1/logs?fromBlock=0&toBlock=1", None);
+    let (status, body) = server.request("GET", "/v1/logs?fromBlock=0&toBlock=1", None)?;
     assert_eq!(status, 200, "GET /v1/logs: {body}");
-    let parsed: Value = serde_json::from_str(&body).unwrap();
-    let items = parsed["items"].as_array().expect("items is an array");
+    let parsed: Value = serde_json::from_str(&body)?;
+    let items = parsed["items"].as_array().ok_or("items is an array")?;
     assert_eq!(items.len(), 3, "expected 3 events across blocks 0 and 1, got: {items:?}");
     // ascending by (block_number, log_index): block 0's single event first.
     assert_eq!(items[0]["block_number"], 0);
@@ -196,13 +196,14 @@ fn http_logs_ok() {
     // /events: same filtering, flat array, plus a contract filter narrowing
     // to exactly one of block 1's two events.
     let contract_hex = hex::encode([0xC0, 1u8]);
-    let (status, body) = server.request("GET", &format!("/events?fromBlock=1&toBlock=1&contract={contract_hex}"), None);
+    let (status, body) = server.request("GET", &format!("/events?fromBlock=1&toBlock=1&contract={contract_hex}"), None)?;
     assert_eq!(status, 200, "GET /events: {body}");
-    let parsed: Value = serde_json::from_str(&body).unwrap();
-    let events = parsed["events"].as_array().expect("events is an array");
+    let parsed: Value = serde_json::from_str(&body)?;
+    let events = parsed["events"].as_array().ok_or("events is an array")?;
     assert_eq!(events.len(), 1, "contract filter should narrow to exactly 1 event, got: {events:?}");
     assert_eq!(events[0]["log_index"], 1);
     assert_eq!(events[0]["data"], hex::encode(b"v1b"));
+    Ok(())
 }
 
 // --- http_proof_ok ---------------------------------------------------------
@@ -211,28 +212,29 @@ fn http_logs_ok() {
 /// `ProofEnvelope` for a stored event's `(blockHash, kind, key)`, and 404s
 /// for a key nothing was indexed under.
 #[test]
-fn http_proof_ok() {
+fn http_proof_ok() -> Result<(), Box<dyn std::error::Error>> {
     let db = DbFixture::new("http-proof");
-    let server = TestServer::start(&db.path, "active");
+    let server = TestServer::start(&db.path, "active")?;
 
     let key = b"proof-key".to_vec();
     let value = b"proof-value".to_vec();
     let block = index_block_body(200, 0, 0, vec![event_dto(0, &key, &value)]);
-    let (status, body) = server.request("POST", "/index-block", Some(&block));
+    let (status, body) = server.request("POST", "/index-block", Some(&block))?;
     assert_eq!(status, 200, "indexing block: {body}");
 
     let key_hex = hex::encode(&key);
-    let (status, body) = server.request("GET", &format!("/proof?blockHash=200&kind=storage&key={key_hex}"), None);
+    let (status, body) = server.request("GET", &format!("/proof?blockHash=200&kind=storage&key={key_hex}"), None)?;
     assert_eq!(status, 200, "GET /proof: {body}");
-    let proof: Value = serde_json::from_str(&body).unwrap();
+    let proof: Value = serde_json::from_str(&body)?;
     assert_eq!(proof["block_hash"], 200);
     assert_eq!(proof["kind"], "storage");
     assert_eq!(proof["value"], hex::encode(&value));
-    assert!(!proof["proof_nodes"].as_array().expect("proof_nodes is an array").is_empty());
-    assert!(!proof["commitment_hash"].as_str().expect("commitment_hash is a string").is_empty());
+    assert!(!proof["proof_nodes"].as_array().ok_or("proof_nodes is an array")?.is_empty());
+    assert!(!proof["commitment_hash"].as_str().ok_or("commitment_hash is a string")?.is_empty());
 
-    let (status, body) = server.request("GET", "/proof?blockHash=200&kind=storage&key=deadbeef", None);
+    let (status, body) = server.request("GET", "/proof?blockHash=200&kind=storage&key=deadbeef", None)?;
     assert_eq!(status, 404, "a key nothing was indexed under must 404, got {status}: {body}");
+    Ok(())
 }
 
 // --- cli_checkpoint_ok -----------------------------------------------------
@@ -242,7 +244,7 @@ fn http_proof_ok() {
 /// the live `GET /checkpoint/export` / `POST /checkpoint/import` HTTP
 /// endpoints against a real running server.
 #[test]
-fn cli_checkpoint_ok() {
+fn cli_checkpoint_ok() -> Result<(), Box<dyn std::error::Error>> {
     let source_db = DbFixture::new("checkpoint-source");
     let target_db = DbFixture::new("checkpoint-target");
     let tamper_db = DbFixture::new("checkpoint-tamper");
@@ -252,28 +254,35 @@ fn cli_checkpoint_ok() {
     // Populate the source db with one block via the CLI itself.
     let block = index_block_body(300, 0, 0, vec![event_dto(0, b"ck", b"cv")]);
     let (code, stdout, stderr) =
-        run_cli(&["index-block", "--db", source_db.path.to_str().unwrap(), "--mode", "active", "--input", "-"], block.as_bytes());
+        run_cli(&["index-block", "--db", source_db.path.to_str().ok_or("path is not valid utf-8")?, "--mode", "active", "--input", "-"], block.as_bytes())?;
     assert_eq!(code, 0, "cli index-block failed: stdout={stdout} stderr={stderr}");
 
     // export-state -> file
-    let (code, _stdout, stderr) =
-        run_cli(&["export-state", "--db", source_db.path.to_str().unwrap(), "--chain-id", "42", "--out", out_path.to_str().unwrap()], &[]);
+    let (code, _stdout, stderr) = run_cli(
+        &["export-state", "--db", source_db.path.to_str().ok_or("path is not valid utf-8")?, "--chain-id", "42", "--out", out_path.to_str().ok_or("path is not valid utf-8")?],
+        &[],
+    )?;
     assert_eq!(code, 0, "cli export-state failed: {stderr}");
-    let exported = std::fs::read_to_string(&out_path).expect("export-state must have written --out");
-    let exported_value: Value = serde_json::from_str(&exported).expect("exported checkpoint is valid JSON");
+    let exported = std::fs::read_to_string(&out_path).map_err(|e| format!("export-state must have written --out: {e}"))?;
+    let exported_value: Value = serde_json::from_str(&exported).map_err(|e| format!("exported checkpoint is valid JSON: {e}"))?;
     assert_eq!(exported_value["chain_id"], 42);
 
     // import-state into a fresh db -> succeeds.
-    let (code, stdout, stderr) =
-        run_cli(&["import-state", "--db", target_db.path.to_str().unwrap(), "--input", out_path.to_str().unwrap()], &[]);
+    let (code, stdout, stderr) = run_cli(
+        &["import-state", "--db", target_db.path.to_str().ok_or("path is not valid utf-8")?, "--input", out_path.to_str().ok_or("path is not valid utf-8")?],
+        &[],
+    )?;
     assert_eq!(code, 0, "cli import-state (clean) failed: stdout={stdout} stderr={stderr}");
 
     // Tamper a field without updating snapshot_hash, then re-import -> rejected, nonzero exit.
     let mut tampered = exported_value.clone();
     tampered["progress"][0]["num_events"] = json!(9999);
     let tampered_path = scratch_dir.join(format!("rusca2-checkpoint-tampered-{}.json", std::process::id()));
-    std::fs::write(&tampered_path, tampered.to_string()).unwrap();
-    let (code, stdout, _stderr) = run_cli(&["import-state", "--db", tamper_db.path.to_str().unwrap(), "--input", tampered_path.to_str().unwrap()], &[]);
+    std::fs::write(&tampered_path, tampered.to_string())?;
+    let (code, stdout, _stderr) = run_cli(
+        &["import-state", "--db", tamper_db.path.to_str().ok_or("path is not valid utf-8")?, "--input", tampered_path.to_str().ok_or("path is not valid utf-8")?],
+        &[],
+    )?;
     assert_ne!(code, 0, "cli import-state must reject a tampered snapshot, got stdout={stdout}");
     assert!(stdout.contains("integrity"), "expected an integrity-failure message, got: {stdout}");
     let _ = std::fs::remove_file(&tampered_path);
@@ -284,24 +293,25 @@ fn cli_checkpoint_ok() {
     let http_source_db = DbFixture::new("checkpoint-http-source");
     let http_target_db = DbFixture::new("checkpoint-http-target");
     let (code, stdout, stderr) = run_cli(
-        &["index-block", "--db", http_source_db.path.to_str().unwrap(), "--mode", "active", "--input", "-"],
+        &["index-block", "--db", http_source_db.path.to_str().ok_or("path is not valid utf-8")?, "--mode", "active", "--input", "-"],
         index_block_body(301, 0, 0, vec![]).as_bytes(),
-    );
+    )?;
     assert_eq!(code, 0, "seeding http checkpoint source db failed: stdout={stdout} stderr={stderr}");
 
-    let export_server = TestServer::start(&http_source_db.path, "active");
-    let (status, body) = export_server.request("GET", "/checkpoint/export", None);
+    let export_server = TestServer::start(&http_source_db.path, "active")?;
+    let (status, body) = export_server.request("GET", "/checkpoint/export", None)?;
     assert_eq!(status, 200, "GET /checkpoint/export: {body}");
     drop(export_server);
 
-    let import_server = TestServer::start(&http_target_db.path, "active");
-    let (status, _) = import_server.request("POST", "/checkpoint/import", Some(&body));
+    let import_server = TestServer::start(&http_target_db.path, "active")?;
+    let (status, _) = import_server.request("POST", "/checkpoint/import", Some(&body))?;
     assert_eq!(status, 200, "POST /checkpoint/import (clean) should succeed");
 
-    let mut http_tampered: Value = serde_json::from_str(&body).unwrap();
-    http_tampered["head_number"] = json!(http_tampered["head_number"].as_u64().unwrap() + 1);
-    let (status, err_body) = import_server.request("POST", "/checkpoint/import", Some(&http_tampered.to_string()));
+    let mut http_tampered: Value = serde_json::from_str(&body)?;
+    http_tampered["head_number"] = json!(http_tampered["head_number"].as_u64().ok_or("head_number is a u64")? + 1);
+    let (status, err_body) = import_server.request("POST", "/checkpoint/import", Some(&http_tampered.to_string()))?;
     assert_eq!(status, 422, "POST /checkpoint/import must reject a tampered snapshot with 422, got {status}: {err_body}");
+    Ok(())
 }
 
 // --- lazy_index_ok ----------------------------------------------------------
@@ -313,19 +323,19 @@ fn cli_checkpoint_ok() {
 /// a `--mode active` server is refused with `409`, proving the two modes
 /// genuinely differ rather than one being an unused flag.
 #[test]
-fn lazy_index_ok() {
+fn lazy_index_ok() -> Result<(), Box<dyn std::error::Error>> {
     let lazy_db = DbFixture::new("lazy-index");
-    let lazy_server = TestServer::start(&lazy_db.path, "lazy");
+    let lazy_server = TestServer::start(&lazy_db.path, "lazy")?;
 
     // A block at height 5 whose parent (999) was never indexed — a gap.
     let gap_block = index_block_body(500, 999, 5, vec![event_dto(0, b"lazy-k", b"lazy-v")]);
-    let (status, body) = lazy_server.request("POST", "/index-block", Some(&gap_block));
+    let (status, body) = lazy_server.request("POST", "/index-block", Some(&gap_block))?;
     assert_eq!(status, 200, "lazy mode must accept a disconnected block, got {status}: {body}");
-    assert_eq!(serde_json::from_str::<Value>(&body).unwrap()["action"], "lazy_applied");
+    assert_eq!(serde_json::from_str::<Value>(&body)?["action"], "lazy_applied");
 
-    let (status, body) = lazy_server.request("GET", "/events?fromBlock=5&toBlock=5", None);
+    let (status, body) = lazy_server.request("GET", "/events?fromBlock=5&toBlock=5", None)?;
     assert_eq!(status, 200);
-    let events = serde_json::from_str::<Value>(&body).unwrap()["events"].as_array().unwrap().clone();
+    let events = serde_json::from_str::<Value>(&body)?["events"].as_array().ok_or("events is an array")?.clone();
     assert_eq!(events.len(), 1, "the sparsely-indexed block's event must be immediately queryable, got: {events:?}");
     assert_eq!(events[0]["data"], hex::encode(b"lazy-v"));
 
@@ -335,10 +345,11 @@ fn lazy_index_ok() {
     // empty active chain always accepts its first header unconditionally,
     // same as `lazy`) must be rejected.
     let active_db = DbFixture::new("lazy-index-active-contrast");
-    let active_server = TestServer::start(&active_db.path, "active");
+    let active_server = TestServer::start(&active_db.path, "active")?;
     let genesis = index_block_body(1, 0, 0, vec![]);
-    let (status, body) = active_server.request("POST", "/index-block", Some(&genesis));
+    let (status, body) = active_server.request("POST", "/index-block", Some(&genesis))?;
     assert_eq!(status, 200, "seeding the active contrast db's genesis failed: {body}");
-    let (status, body) = active_server.request("POST", "/index-block", Some(&gap_block));
+    let (status, body) = active_server.request("POST", "/index-block", Some(&gap_block))?;
     assert_eq!(status, 409, "active mode must reject the same disconnected block as a gap, got {status}: {body}");
+    Ok(())
 }

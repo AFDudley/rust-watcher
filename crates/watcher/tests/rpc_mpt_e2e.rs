@@ -38,7 +38,7 @@ struct SqliteFixture {
 
 impl SqliteFixture {
     fn new(name: &str) -> Self {
-        let nanos = std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH).unwrap().as_nanos();
+        let nanos = std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH).unwrap_or_default().as_nanos();
         let path = std::env::temp_dir().join(format!("rus27d-watcher-{name}-{}-{nanos}.db", std::process::id()));
         Self::wipe(&path);
         Self { path }
@@ -50,8 +50,8 @@ impl SqliteFixture {
         let _ = std::fs::remove_file(format!("{}-shm", path.display()));
     }
 
-    fn open(&self) -> SqliteWatcherStore {
-        SqliteWatcherStore::open(&self.path).expect("opening the sqlite watcher store must succeed")
+    fn open(&self) -> Result<SqliteWatcherStore, Box<dyn std::error::Error>> {
+        Ok(SqliteWatcherStore::open(&self.path)?)
     }
 }
 
@@ -127,10 +127,10 @@ struct FakeEthServer {
 }
 
 impl FakeEthServer {
-    fn start() -> Self {
-        let listener = TcpListener::bind("127.0.0.1:0").expect("binding a loopback listener must succeed");
-        listener.set_nonblocking(true).expect("set_nonblocking must succeed");
-        let addr = listener.local_addr().expect("local_addr must succeed");
+    fn start() -> Result<Self, Box<dyn std::error::Error>> {
+        let listener = TcpListener::bind("127.0.0.1:0")?;
+        listener.set_nonblocking(true)?;
+        let addr = listener.local_addr()?;
         let stop = Arc::new(AtomicBool::new(false));
         let state = Arc::new(Mutex::new(ServerState::default()));
 
@@ -146,7 +146,7 @@ impl FakeEthServer {
             }
         });
 
-        Self { addr, stop, handle: Some(handle), state }
+        Ok(Self { addr, stop, handle: Some(handle), state })
     }
 
     fn host(&self) -> String {
@@ -158,7 +158,7 @@ impl FakeEthServer {
     }
 
     fn set_watched(&self, address: Vec<u8>, storage_key: Vec<u8>) {
-        let mut state = self.state.lock().unwrap();
+        let mut state = self.state.lock().unwrap_or_else(|poisoned| poisoned.into_inner());
         state.watched_address = address;
         state.watched_storage_key = storage_key;
     }
@@ -167,7 +167,7 @@ impl FakeEthServer {
     /// its real storage-trie proof for `value` over the server's currently
     /// configured watched address/key.
     fn put_block(&self, height: u64, hash: u64, parent: u64, log_data: Vec<u8>, value: Vec<u8>) {
-        let mut state = self.state.lock().unwrap();
+        let mut state = self.state.lock().unwrap_or_else(|poisoned| poisoned.into_inner());
         let key = state.watched_storage_key.clone();
         let (root, proof_nodes) = build_leaf_proof(&key, &value);
         state.chain.insert(height, BlockFixture { hash, parent, log_data, value, root, proof_nodes });
@@ -176,17 +176,17 @@ impl FakeEthServer {
 
     /// Truncates the chain to heights `<= keep_up_to`, for a reorg test.
     fn truncate(&self, keep_up_to: u64) {
-        let mut state = self.state.lock().unwrap();
+        let mut state = self.state.lock().unwrap_or_else(|poisoned| poisoned.into_inner());
         state.chain.retain(|h, _| *h <= keep_up_to);
         state.tip = keep_up_to;
     }
 
     fn set_corrupt_proofs(&self, corrupt: bool) {
-        self.state.lock().unwrap().corrupt_proofs = corrupt;
+        self.state.lock().unwrap_or_else(|poisoned| poisoned.into_inner()).corrupt_proofs = corrupt;
     }
 
     fn get_logs_calls(&self) -> Vec<(u64, u64)> {
-        self.state.lock().unwrap().get_logs_calls.clone()
+        self.state.lock().unwrap_or_else(|poisoned| poisoned.into_inner()).get_logs_calls.clone()
     }
 }
 
@@ -248,7 +248,7 @@ fn read_http_body(stream: &mut TcpStream) -> Option<Vec<u8>> {
 }
 
 fn dispatch(method: &str, params: &Value, state: &Arc<Mutex<ServerState>>) -> Value {
-    let mut state = state.lock().unwrap();
+    let mut state = state.lock().unwrap_or_else(|poisoned| poisoned.into_inner());
     match method {
         "eth_blockNumber" => json!(format!("0x{:x}", state.tip)),
         "eth_getBlockByNumber" => {
@@ -318,12 +318,12 @@ fn dispatch(method: &str, params: &Value, state: &Arc<Mutex<ServerState>>) -> Va
 /// independent `rusqlite::Connection` opened against the same database
 /// file — not merely through the store's own `WatcherStore` methods.
 #[test]
-fn rusqlite_ok() {
+fn rusqlite_ok() -> Result<(), Box<dyn std::error::Error>> {
     let fixture = SqliteFixture::new("rusqlite-ok");
-    let mut store = fixture.open();
+    let mut store = fixture.open()?;
 
-    let independent = rusqlite::Connection::open(fixture.path.as_path()).expect("opening an independent connection must succeed");
-    let journal_mode: String = independent.query_row("PRAGMA journal_mode", [], |r| r.get(0)).unwrap();
+    let independent = rusqlite::Connection::open(fixture.path.as_path())?;
+    let journal_mode: String = independent.query_row("PRAGMA journal_mode", [], |r| r.get(0))?;
     assert_eq!(journal_mode, "wal", "SqliteWatcherStore::open must leave the database in WAL mode");
 
     let parent = rust_watcher::BlockProgress {
@@ -335,27 +335,27 @@ fn rusqlite_ok() {
         is_complete: true,
         is_pruned: false,
     };
-    store.apply_extend(&parent).unwrap();
+    store.apply_extend(&parent)?;
     let key = b"rusqlite-ok-slot".to_vec();
     let value = b"rusqlite-ok-value".to_vec();
     let (root, proof_nodes) = build_leaf_proof(&key, &value);
     let proof = ProofEnvelope::new(BlockHash { val: 1 }, ProofKind::Storage, root, key, value, proof_nodes);
     let event = IndexedEvent { block_hash: BlockHash { val: 1 }, block_number: 1, tx_hash: vec![9], log_index: 0, contract: vec![1], topic0: vec![2], data: vec![3], proof };
-    store.apply_event_progress(&event, 1, true).unwrap();
-    store.upsert_state(&[StateEntry { block_hash: BlockHash { val: 1 }, contract: vec![1], key: vec![2], value: vec![3] }]).unwrap();
+    store.apply_event_progress(&event, 1, true)?;
+    store.upsert_state(&[StateEntry { block_hash: BlockHash { val: 1 }, contract: vec![1], key: vec![2], value: vec![3] }])?;
 
-    let independent_event_count: i64 = independent.query_row("SELECT COUNT(*) FROM indexed_event WHERE block_hash = 1", [], |r| r.get(0)).unwrap();
+    let independent_event_count: i64 = independent.query_row("SELECT COUNT(*) FROM indexed_event WHERE block_hash = 1", [], |r| r.get(0))?;
     assert_eq!(independent_event_count, 1, "the indexed_event row must be independently visible");
-    let independent_state_count: i64 = independent.query_row("SELECT COUNT(*) FROM contract_state WHERE block_hash = 1", [], |r| r.get(0)).unwrap();
+    let independent_state_count: i64 = independent.query_row("SELECT COUNT(*) FROM contract_state WHERE block_hash = 1", [], |r| r.get(0))?;
     assert_eq!(independent_state_count, 1, "the contract_state row must be independently visible");
-    assert_eq!(count_indexed_events(&store, &BlockHash { val: 1 }).unwrap(), 1);
+    assert_eq!(count_indexed_events(&store, &BlockHash { val: 1 })?, 1);
 
     // ON DELETE CASCADE: deleting the parent block_progress row must
     // remove both derived rows, confirmed by the independent connection.
-    store.rollback_blocks(&[BlockHash { val: 1 }]).unwrap();
-    let after_event_count: i64 = independent.query_row("SELECT COUNT(*) FROM indexed_event WHERE block_hash = 1", [], |r| r.get(0)).unwrap();
+    store.rollback_blocks(&[BlockHash { val: 1 }])?;
+    let after_event_count: i64 = independent.query_row("SELECT COUNT(*) FROM indexed_event WHERE block_hash = 1", [], |r| r.get(0))?;
     assert_eq!(after_event_count, 0, "ON DELETE CASCADE must have removed the indexed_event row");
-    let after_state_count: i64 = independent.query_row("SELECT COUNT(*) FROM contract_state WHERE block_hash = 1", [], |r| r.get(0)).unwrap();
+    let after_state_count: i64 = independent.query_row("SELECT COUNT(*) FROM contract_state WHERE block_hash = 1", [], |r| r.get(0))?;
     assert_eq!(after_state_count, 0, "ON DELETE CASCADE must have removed the contract_state row");
 
     // Atomic checkpoint export/import round trip.
@@ -368,14 +368,15 @@ fn rusqlite_ok() {
         is_complete: true,
         is_pruned: false,
     };
-    store.apply_extend(&fresh).unwrap();
-    let checkpoint = store.export_checkpoint(7).unwrap();
+    store.apply_extend(&fresh)?;
+    let checkpoint = store.export_checkpoint(7)?;
     assert!(checkpoint.verify());
 
     let target_fixture = SqliteFixture::new("rusqlite-ok-target");
-    let mut target = target_fixture.open();
-    target.import_checkpoint(&checkpoint).unwrap();
-    assert_eq!(target.load_chain().unwrap(), store.load_chain().unwrap());
+    let mut target = target_fixture.open()?;
+    target.import_checkpoint(&checkpoint)?;
+    assert_eq!(target.load_chain()?, store.load_chain()?);
+    Ok(())
 }
 
 // --- mpt_proof_ok ------------------------------------------------------------
@@ -388,7 +389,7 @@ fn rusqlite_ok() {
 /// directly, and through `JsonRpcBlockSource::fetch_proof` against a real
 /// loopback `eth_getProof` response.
 #[test]
-fn mpt_proof_ok() {
+fn mpt_proof_ok() -> Result<(), Box<dyn std::error::Error>> {
     let key = b"mpt-proof-ok-slot".to_vec();
     let value = b"mpt-proof-ok-value".to_vec();
     let (root, proof_nodes) = build_leaf_proof(&key, &value);
@@ -409,27 +410,30 @@ fn mpt_proof_ok() {
 
     let mut tampered_nodes = proof_nodes.clone();
     let last = tampered_nodes.len() - 1;
-    *tampered_nodes[last].last_mut().unwrap() ^= 0xFF;
+    *tampered_nodes[last].last_mut().ok_or("tampered proof node must have at least one byte")? ^= 0xFF;
     let tampered_node_env = ProofEnvelope::new(BlockHash { val: 1 }, ProofKind::Storage, root, key.clone(), value.clone(), tampered_nodes);
     assert!(!tampered_node_env.verify(), "a forged proof node must fail real trie verification even with a self-consistent commitment");
 
     // Through the real RPC decode path: a valid node-served proof verifies,
     // a node-served tampered proof does not.
-    let server = FakeEthServer::start();
+    let server = FakeEthServer::start()?;
     server.set_watched(vec![0xAAu8; 20], key.clone());
     server.put_block(1, 1, 0, vec![], value.clone());
 
     let mut source = JsonRpcBlockSource::new(server.host(), server.port(), 1, 50_000, vec![0xAAu8; 20], key.clone());
-    let _ = source.try_next_header().unwrap(); // populates block_number_of for height 1
+    let _ = source.try_next_header()?; // populates block_number_of for height 1
 
-    let envelope = source.fetch_proof(&BlockHash { val: 1 }, ProofKind::Storage, &key).expect("a valid served proof must parse");
+    let envelope = source.fetch_proof(&BlockHash { val: 1 }, ProofKind::Storage, &key).ok_or("a valid served proof must parse")?;
     assert!(envelope.verify(), "a valid proof served over the real loopback RPC connection must verify");
 
     server.set_corrupt_proofs(true);
     let mut source2 = JsonRpcBlockSource::new(server.host(), server.port(), 1, 50_000, vec![0xAAu8; 20], key.clone());
-    let _ = source2.try_next_header().unwrap();
-    let tampered_envelope = source2.fetch_proof(&BlockHash { val: 1 }, ProofKind::Storage, &key).expect("a tampered-but-well-formed served proof must still parse");
+    let _ = source2.try_next_header()?;
+    let tampered_envelope = source2
+        .fetch_proof(&BlockHash { val: 1 }, ProofKind::Storage, &key)
+        .ok_or("a tampered-but-well-formed served proof must still parse")?;
     assert!(!tampered_envelope.verify(), "a proof tampered by the served node must fail real trie verification");
+    Ok(())
 }
 
 // --- rpc_chunking_ok ---------------------------------------------------------
@@ -439,8 +443,8 @@ fn mpt_proof_ok() {
 /// loopback server's own call log) to be no wider than the configured cap,
 /// and together tiling the requested range exactly with no gap or overlap.
 #[test]
-fn rpc_chunking_ok() {
-    let server = FakeEthServer::start();
+fn rpc_chunking_ok() -> Result<(), Box<dyn std::error::Error>> {
+    let server = FakeEthServer::start()?;
     server.set_watched(vec![0xBBu8; 20], b"rpc-chunking-slot".to_vec());
 
     let max_block_range = 50_000u64;
@@ -448,7 +452,7 @@ fn rpc_chunking_ok() {
 
     let from = 0u64;
     let to = 125_000u64;
-    let logs = source.fetch_logs_in_range(from, to).expect("chunked eth_getLogs must succeed");
+    let logs = source.fetch_logs_in_range(from, to).map_err(|e| format!("chunked eth_getLogs must succeed: {e}"))?;
     assert!(logs.is_empty(), "no blocks were registered, so every chunk must report zero logs");
 
     let mut calls = server.get_logs_calls();
@@ -463,6 +467,7 @@ fn rpc_chunking_ok() {
     for pair in calls.windows(2) {
         assert_eq!(pair[0].1 + 1, pair[1].0, "chunks must tile the requested range with no gap or overlap");
     }
+    Ok(())
 }
 
 // --- rpc_reorg_ok -------------------------------------------------------------
@@ -477,8 +482,8 @@ fn rpc_chunking_ok() {
 /// orphaned blocks' derived SQLite rows away — confirmed independently via
 /// `count_indexed_events`.
 #[test]
-fn rpc_reorg_ok() {
-    let server = FakeEthServer::start();
+fn rpc_reorg_ok() -> Result<(), Box<dyn std::error::Error>> {
+    let server = FakeEthServer::start()?;
     let watched_address = vec![0xCCu8; 20];
     let watched_key = b"rpc-reorg-slot".to_vec();
     server.set_watched(watched_address.clone(), watched_key.clone());
@@ -489,18 +494,18 @@ fn rpc_reorg_ok() {
     server.put_block(3, 103, 102, b"log-3".to_vec(), b"value-3".to_vec());
 
     let fixture = SqliteFixture::new("rpc-reorg");
-    let store = fixture.open();
+    let store = fixture.open()?;
     let source = JsonRpcBlockSource::new(server.host(), server.port(), 0, 50_000, watched_address.clone(), watched_key.clone());
     let mut engine = WatcherEngine::new(source, DummyContractWatcher, store);
 
-    let actions = engine.run_to_tip().expect("ingesting the initial canonical chain must succeed");
+    let actions = engine.run_to_tip().map_err(|e| format!("ingesting the initial canonical chain must succeed: {e}"))?;
     assert_eq!(actions, vec![WatcherAction::Extend; 4]);
 
-    let chain = engine.store().load_chain().unwrap();
+    let chain = engine.store().load_chain()?;
     assert_eq!(chain.len(), 4);
     assert_eq!(chain[0].hash, BlockHash { val: 103 });
-    assert_eq!(count_indexed_events(engine.store(), &BlockHash { val: 102 }).unwrap(), 1);
-    assert_eq!(count_indexed_events(engine.store(), &BlockHash { val: 103 }).unwrap(), 1);
+    assert_eq!(count_indexed_events(engine.store(), &BlockHash { val: 102 })?, 1);
+    assert_eq!(count_indexed_events(engine.store(), &BlockHash { val: 103 })?, 1);
 
     // Live fork: heights 2 and 3 are replaced by a competing fork with
     // different hashes and different derived values.
@@ -508,21 +513,22 @@ fn rpc_reorg_ok() {
     server.put_block(2, 202, 101, b"log-2b".to_vec(), b"value-2b".to_vec());
     server.put_block(3, 203, 202, b"log-3b".to_vec(), b"value-3b".to_vec());
 
-    let actions = engine.run_to_tip().expect("ingesting the fork must succeed");
+    let actions = engine.run_to_tip().map_err(|e| format!("ingesting the fork must succeed: {e}"))?;
     assert!(actions.iter().any(|a| matches!(a, WatcherAction::RollbackAndExtend { depth: 2 })), "the fork must be reported as a 2-block rollback: {actions:?}");
 
-    let chain = engine.store().load_chain().unwrap();
+    let chain = engine.store().load_chain()?;
     assert_eq!(chain.len(), 4, "common ancestor (100, 101) plus the new fork head (202, 203)");
     assert_eq!(chain[0].hash, BlockHash { val: 203 }, "the new fork head must be canonical");
 
-    assert_eq!(count_indexed_events(engine.store(), &BlockHash { val: 102 }).unwrap(), 0, "the orphaned block's derived event must be cascaded away");
-    assert_eq!(count_indexed_events(engine.store(), &BlockHash { val: 103 }).unwrap(), 0, "the orphaned block's derived event must be cascaded away");
-    assert_eq!(count_indexed_events(engine.store(), &BlockHash { val: 202 }).unwrap(), 1, "the new fork head's own derived event must be recorded");
-    assert_eq!(count_indexed_events(engine.store(), &BlockHash { val: 203 }).unwrap(), 1, "the new fork head's own derived event must be recorded");
+    assert_eq!(count_indexed_events(engine.store(), &BlockHash { val: 102 })?, 0, "the orphaned block's derived event must be cascaded away");
+    assert_eq!(count_indexed_events(engine.store(), &BlockHash { val: 103 })?, 0, "the orphaned block's derived event must be cascaded away");
+    assert_eq!(count_indexed_events(engine.store(), &BlockHash { val: 202 })?, 1, "the new fork head's own derived event must be recorded");
+    assert_eq!(count_indexed_events(engine.store(), &BlockHash { val: 203 })?, 1, "the new fork head's own derived event must be recorded");
 
-    let checkpoint = engine.export_checkpoint(1).unwrap();
+    let checkpoint = engine.export_checkpoint(1)?;
     assert!(
         checkpoint.state_entries.iter().all(|e| e.block_hash != BlockHash { val: 102 } && e.block_hash != BlockHash { val: 103 }),
         "no state entry derived from a rolled-back block may survive the reorg",
     );
+    Ok(())
 }

@@ -454,6 +454,129 @@ run_verify_readme_asp301() {
   return "$overall"
 }
 
+# --- Stratum 1/2 (pebble rus-462): RawEventRow struct + zero watcher unwrap/expect/panic
+# across crates/watcher/src/ AND crates/watcher/tests/ (incl. unit tests), plus
+# trailing-newline cleanliness ------------------------------------------------
+# `indexed_event_from_raw` (crates/watcher/src/sqlite.rs) must take a single
+# `RawEventRow` struct parameter instead of 13 positional scalars
+# (`clippy::too_many_arguments`). Checked structurally in python3: the function
+# signature names a lone `row: RawEventRow` parameter and the struct itself is
+# declared in the same file.
+check_raw_event_row_refactored() {
+  if ! python3 - <<'PYEOF'
+import re
+import sys
+
+text = open("crates/watcher/src/sqlite.rs", encoding="utf-8").read()
+
+if not re.search(r"\bstruct\s+RawEventRow\b", text):
+    print("crates/watcher/src/sqlite.rs: no `struct RawEventRow` declaration found", file=sys.stderr)
+    sys.exit(1)
+
+sig = re.search(r"fn\s+indexed_event_from_raw\s*\(([^)]*)\)", text)
+if sig is None:
+    print("crates/watcher/src/sqlite.rs: no `indexed_event_from_raw` function found", file=sys.stderr)
+    sys.exit(1)
+
+params = sig.group(1).strip()
+if not re.fullmatch(r"row\s*:\s*RawEventRow", params):
+    print(f"crates/watcher/src/sqlite.rs: indexed_event_from_raw's parameter list is {params!r}, expected a single `row: RawEventRow`", file=sys.stderr)
+    sys.exit(1)
+
+sys.exit(0)
+PYEOF
+  then
+    return 1
+  fi
+  return 0
+}
+
+# Zero `.unwrap(`/`.expect(`/`panic!(` calls ANYWHERE in crates/watcher/src/ or
+# crates/watcher/tests/ (unlike `check_zero_prod_unwrap_expect` above, this
+# does NOT skip `#[cfg(test)]` bodies — unit tests are in scope too, per
+# pebble rus-462's deliverable). Skips comment-only lines only (a doc comment
+# that names the methods in prose is not a call). python3, not awk/clippy
+# (same reasoning as `check_zero_prod_unwrap_expect`: the Nix gate image's
+# `baseToolsEnv` does not provision `awk`).
+check_zero_watcher_unwrap_expect_panic() {
+  if ! python3 - <<'PYEOF'
+import sys
+from pathlib import Path
+
+violations = []
+for root in ("crates/watcher/src", "crates/watcher/tests"):
+    for path in sorted(Path(root).rglob("*.rs")):
+        for lineno, raw in enumerate(path.read_text(encoding="utf-8").splitlines(), start=1):
+            stripped = raw.strip()
+            if stripped.startswith("//"):
+                continue
+            if ".unwrap(" in raw or ".expect(" in raw or "panic!(" in raw:
+                violations.append(f"{path}:{lineno}: {raw}")
+
+if violations:
+    for v in violations:
+        print(v, file=sys.stderr)
+    sys.exit(1)
+sys.exit(0)
+PYEOF
+  then
+    return 1
+  fi
+  return 0
+}
+
+# Every `.rs` file under crates/watcher/ ends with exactly one trailing LF
+# (end-of-file-fixer clean): present, and not doubled into a trailing blank
+# line.
+check_watcher_trailing_newlines() {
+  if ! python3 - <<'PYEOF'
+import sys
+from pathlib import Path
+
+violations = []
+for path in sorted(Path("crates/watcher").rglob("*.rs")):
+    data = path.read_bytes()
+    if not data.endswith(b"\n") or data.endswith(b"\n\n"):
+        violations.append(str(path))
+
+if violations:
+    for v in violations:
+        print(f"{v}: does not end with exactly one trailing newline", file=sys.stderr)
+    sys.exit(1)
+sys.exit(0)
+PYEOF
+  then
+    return 1
+  fi
+  return 0
+}
+
+run_verify_asp301_all() {
+  local raw_row_ok=true zero_ok=true newlines_ok=true gate_ok=true
+
+  check_raw_event_row_refactored || raw_row_ok=false
+  check_zero_watcher_unwrap_expect_panic || zero_ok=false
+  check_watcher_trailing_newlines || newlines_ok=false
+
+  run_all_checks || true
+  gate_ok=$OK
+
+  # See `run_verify_readme_asp301`'s comment above for why this is an
+  # explicit `if`, not a bare `[ a ] && [ b ]` chain, under `set -e`.
+  local overall
+  if [ "$raw_row_ok" = true ] && [ "$zero_ok" = true ] && [ "$newlines_ok" = true ] && [ "$gate_ok" = true ]; then
+    overall=0
+  else
+    overall=1
+  fi
+
+  ASP301_ALL_OK=$([ "$overall" -eq 0 ] && echo true || echo false)
+  RAW_EVENT_ROW_REFACTORED_OK=$raw_row_ok
+  ZERO_WATCHER_UNWRAP_EXPECT_PANIC_OK=$zero_ok
+  TRAILING_NEWLINES_OK=$newlines_ok
+  return "$overall"
+}
+
 case "$MODE" in
   all)
     status=0
@@ -502,6 +625,13 @@ case "$MODE" in
     run_verify_readme_asp301 || status=$?
     printf '{"ok":%s,"readme_complete":%s,"zero_prod_unwrap_expect":%s}\n' \
       "$README_ASP301_OK" "$README_COMPLETE_OK" "$ZERO_PROD_UNWRAP_EXPECT_OK"
+    exit "$status"
+    ;;
+  --verify-asp301-all)
+    status=0
+    run_verify_asp301_all || status=$?
+    printf '{"ok":%s,"raw_event_row_refactored":%s,"zero_watcher_unwrap_expect_panic":%s,"trailing_newlines_ok":%s}\n' \
+      "$ASP301_ALL_OK" "$RAW_EVENT_ROW_REFACTORED_OK" "$ZERO_WATCHER_UNWRAP_EXPECT_PANIC_OK" "$TRAILING_NEWLINES_OK"
     exit "$status"
     ;;
   *)

@@ -513,5 +513,3 @@ pub fn serve<S: WatcherStore>(listener: &TcpListener, state: &Mutex<ServerState<
 pub fn serve_forever<S: WatcherStore>(listener: &TcpListener, state: &Mutex<ServerState<S>>) {
     serve(listener, state, || false);
 }
-
-

@@ -164,49 +164,51 @@ fn run_trace(reqs: &[WatcherRequest]) -> Vec<StepResult> {
     out
 }
 
-fn repo_root() -> PathBuf {
+fn repo_root() -> Result<PathBuf, Box<dyn std::error::Error>> {
     // crates/watcher -> crates -> <repo root>
-    PathBuf::from(env!("CARGO_MANIFEST_DIR")).parent().expect("crates/watcher has a parent").parent().expect("crates has a parent").to_path_buf()
+    Ok(PathBuf::from(env!("CARGO_MANIFEST_DIR")).parent().ok_or("crates/watcher has a parent")?.parent().ok_or("crates has a parent")?.to_path_buf())
 }
 
 /// Builds (if needed) and runs `lean/RustWatcher/Conformance.lean`'s
 /// `lake_exe conformance`, returning its parsed stdout. Runs the compiled
 /// binary directly (not `lake exe conformance`) so a warm build's log
 /// output never has a chance to land ahead of the JSON on stdout.
-fn run_lean_conformance() -> LeanOutput {
-    let lean_dir = repo_root().join("lean");
+fn run_lean_conformance() -> Result<LeanOutput, Box<dyn std::error::Error>> {
+    let lean_dir = repo_root()?.join("lean");
 
-    let build = Command::new("lake")
-        .args(["build", "conformance"])
-        .current_dir(&lean_dir)
-        .output()
-        .expect("`lake build conformance` must be runnable (lake must be on PATH)");
-    assert!(
-        build.status.success(),
-        "lake build conformance failed:\nstdout: {}\nstderr: {}",
-        String::from_utf8_lossy(&build.stdout),
-        String::from_utf8_lossy(&build.stderr)
-    );
+    let build = Command::new("lake").args(["build", "conformance"]).current_dir(&lean_dir).output()?;
+    if !build.status.success() {
+        return Err(format!(
+            "lake build conformance failed:\nstdout: {}\nstderr: {}",
+            String::from_utf8_lossy(&build.stdout),
+            String::from_utf8_lossy(&build.stderr)
+        )
+        .into());
+    }
 
     let binary = lean_dir.join(".lake/build/bin/conformance");
-    assert!(binary.is_file(), "expected lake to produce an executable at {}", binary.display());
+    if !binary.is_file() {
+        return Err(format!("expected lake to produce an executable at {}", binary.display()).into());
+    }
 
-    let run = Command::new(&binary).output().expect("running the compiled conformance executable must succeed");
-    assert!(
-        run.status.success(),
-        "conformance executable exited non-zero:\nstdout: {}\nstderr: {}",
-        String::from_utf8_lossy(&run.stdout),
-        String::from_utf8_lossy(&run.stderr)
-    );
+    let run = Command::new(&binary).output()?;
+    if !run.status.success() {
+        return Err(format!(
+            "conformance executable exited non-zero:\nstdout: {}\nstderr: {}",
+            String::from_utf8_lossy(&run.stdout),
+            String::from_utf8_lossy(&run.stderr)
+        )
+        .into());
+    }
 
-    serde_json::from_slice(&run.stdout).unwrap_or_else(|e| {
-        panic!("conformance executable's stdout was not the expected JSON shape: {e}\nstdout was: {}", String::from_utf8_lossy(&run.stdout))
+    serde_json::from_slice(&run.stdout).map_err(|e| {
+        format!("conformance executable's stdout was not the expected JSON shape: {e}\nstdout was: {}", String::from_utf8_lossy(&run.stdout)).into()
     })
 }
 
 #[test]
-fn lean_rust_conformance_ok() {
-    let lean_output = run_lean_conformance();
+fn lean_rust_conformance_ok() -> Result<(), Box<dyn std::error::Error>> {
+    let lean_output = run_lean_conformance()?;
     assert_eq!(lean_output.traces.len(), TRACE_COUNT as usize, "lean conformance executable printed the wrong number of traces");
 
     for t in 0..TRACE_COUNT {
@@ -227,4 +229,5 @@ fn lean_rust_conformance_ok() {
             assert_eq!(lean_step, rust_step, "trace {t} step {i}: lean and rust `step` diverged (lean={lean_step:?}, rust={rust_step:?})");
         }
     }
+    Ok(())
 }
