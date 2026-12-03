@@ -707,6 +707,87 @@ run_verify_portable_sockets() {
   return "$overall"
 }
 
+# --- Epic 6.3 (pebble rus-fe7): onboarding parity gate -------------------------
+# Verifies that invariant-amendment-guard is wired cleanly:
+#   1. scripts/gates/check_invariant_amendment.py exists (non-empty file).
+#   2. .pre-commit-config.yaml wires id: invariant-amendment-guard referencing
+#      scripts/gates/check_invariant_amendment.py (ignoring comments).
+#   3. docs/the-gates.md exists and mentions invariant-amendment-guard.
+# Implemented in python3 stdlib only (nix/gate.nix does not ship PyYAML/awk).
+check_amendment_guard_wired() {
+  if ! python3 - <<'PYEOF'
+import re
+import sys
+from pathlib import Path
+
+wrapper = Path("scripts/gates/check_invariant_amendment.py")
+pre_commit = Path(".pre-commit-config.yaml")
+gates_doc = Path("docs/the-gates.md")
+
+errors = []
+
+if not wrapper.is_file() or wrapper.stat().st_size == 0:
+    errors.append("scripts/gates/check_invariant_amendment.py is missing or empty")
+
+if not pre_commit.is_file():
+    errors.append(".pre-commit-config.yaml is missing")
+else:
+    in_guard_hook = False
+    found_hook = False
+    found_entry = False
+    for raw in pre_commit.read_text(encoding="utf-8").splitlines():
+        line = raw.split("#", 1)[0]
+        if not line.strip():
+            continue
+        if re.match(r"^\s*-\s+id:\s*invariant-amendment-guard\s*$", line):
+            in_guard_hook = True
+            found_hook = True
+            continue
+        if in_guard_hook:
+            if re.match(r"^\s*-\s+(id|repo)\s*:", line):
+                in_guard_hook = False
+                continue
+            m_entry = re.match(r"^\s*entry\s*:\s*(.+?)\s*$", line)
+            if m_entry and "scripts/gates/check_invariant_amendment.py" in m_entry.group(1):
+                found_entry = True
+    if not found_hook:
+        errors.append(".pre-commit-config.yaml does not wire id: invariant-amendment-guard")
+    elif not found_entry:
+        errors.append(".pre-commit-config.yaml invariant-amendment-guard hook does not reference scripts/gates/check_invariant_amendment.py")
+
+if not gates_doc.is_file():
+    errors.append("docs/the-gates.md is missing")
+elif "invariant-amendment-guard" not in gates_doc.read_text(encoding="utf-8"):
+    errors.append("docs/the-gates.md does not mention invariant-amendment-guard")
+
+if errors:
+    for err in errors:
+        print(f"onboarding gate: {err}", file=sys.stderr)
+    sys.exit(1)
+sys.exit(0)
+PYEOF
+  then
+    return 1
+  fi
+  return 0
+}
+
+run_onboarding() {
+  local amendment_guard_wired=true
+  check_amendment_guard_wired || amendment_guard_wired=false
+
+  local overall
+  if [ "$amendment_guard_wired" = true ]; then
+    overall=0
+  else
+    overall=1
+  fi
+
+  ONBOARDING_OK=$([ "$overall" -eq 0 ] && echo true || echo false)
+  AMENDMENT_GUARD_WIRED=$amendment_guard_wired
+  return "$overall"
+}
+
 case "$MODE" in
   all)
     status=0
@@ -776,6 +857,13 @@ case "$MODE" in
     run_verify_portable_gate || status=$?
     printf '{"ok":%s,"mutation_ok":%s,"no_gnu_sed_in_gate":%s}\n' \
       "$PORTABLE_GATE_OK" "$MUTATION_OK" "$NO_GNU_SED_IN_GATE_OK"
+    exit "$status"
+    ;;
+  onboarding)
+    status=0
+    run_onboarding || status=$?
+    printf '{"ok":%s,"amendment_guard_wired":%s}\n' \
+      "$ONBOARDING_OK" "$AMENDMENT_GUARD_WIRED"
     exit "$status"
     ;;
   *)
