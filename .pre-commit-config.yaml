@@ -116,6 +116,20 @@ repos:
         language: system
         stages: [commit-msg]
 
+  # invariant-amendment-guard (rus-fe7 / Epic 6.3): protects
+  # .exophial/invariants.ir.json at the commit boundary by delegating strictly
+  # to `exophial gate check-amendment --repo <root>` via
+  # scripts/gates/check_invariant_amendment.py (see docs/the-gates.md).
+  - repo: local
+    hooks:
+      - id: invariant-amendment-guard
+        name: "Guard .exophial/invariants.ir.json amendments via exophial"
+        entry: python3 scripts/gates/check_invariant_amendment.py
+        language: system
+        stages: [pre-commit]
+        pass_filenames: false
+        always_run: true
+
   # === Base hooks ===
   - repo: https://github.com/pre-commit/pre-commit-hooks
     rev: v4.6.0
