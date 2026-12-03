@@ -1,0 +1,95 @@
+{
+  "id": "derived-rus-fe7",
+  "original_statement": "What must hold? State the invariant or expectation this concerns. If a registry validates an invariant then the registry reports a result.\nWhat holds now? Describe the current, observed state. rust-watcher lacks scripts/gates/check_invariant_amendment.py, docs/the-gates.md, and the invariant-amendment-guard pre-commit hook, and scripts/gate.sh onboarding omits amendment_guard_wired=true.\nHow do you see it? Describe exactly how to observe this for yourself \u2014 the steps to reproduce, or how you would demo it. Observe that scripts/gate.sh onboarding exits 0 with JSON fields ok=true and amendment_guard_wired=true.\nWhat constraints apply? State them in plain prose. Correct-by-Construction (Epic 6.3 check-onboarding parity): (1) Add scripts/gates/check_invariant_amendment.py (thin wrapper delegating strictly to 'exophial gate check-amendment --repo <root>', zero duplicated amendment logic) + scripts/gates/CLAUDE.md if required by claude-md-coverage + docs/the-gates.md documenting invariant-amendment-guard. (2) Extend scripts/gate.sh to handle MODE='onboarding' emitting a single JSON object {ok, amendment_guard_wired} verifying scripts/gates/check_invariant_amendment.py exists, .pre-commit-config.yaml wires id: invariant-amendment-guard referencing scripts/gates/check_invariant_amendment.py, and docs/the-gates.md mentions invariant-amendment-guard. (3) Split commits cleanly for env_change_e2e: Commit 1 adds scripts/gates/check_invariant_amendment.py, scripts/gates/CLAUDE.md, docs/the-gates.md, and scripts/gate.sh onboarding mode; Commit 2 (env-only: .pre-commit-config.yaml ONLY) adds the invariant-amendment-guard hook (id: invariant-amendment-guard, entry: python3 scripts/gates/check_invariant_amendment.py, stages: [pre-commit], pass_filenames: false, always_run: true). Use scripts/gate.sh with interpreter bash and args ['onboarding'] as the behavior oracle.\nWhere does this apply? (e.g. gateway route, mobile screen, CLI verb) scripts/gates/, docs/the-gates.md, scripts/gate.sh, .pre-commit-config.yaml\nFor the 'stratum_0' stratum: is this Work (state the acceptance) or Vacuous (state the reason it does not apply)? vacuous: Reuses existing registry, invariant, and result vocabulary.\nFor the 'stratum_1' stratum: is this Work (state the acceptance) or Vacuous (state the reason it does not apply)? vacuous: No new Lean or Rust domain types required.\nFor the 'stratum_2' stratum: is this Work (state the acceptance) or Vacuous (state the reason it does not apply)? work: Wire invariant-amendment-guard at commit boundary to protect .exophial/invariants.ir.json.\nFor the 'stratum_3' stratum: is this Work (state the acceptance) or Vacuous (state the reason it does not apply)? work: Validate scripts/gates/check_invariant_amendment.py, .pre-commit-config.yaml, and docs/the-gates.md in scripts/gate.sh onboarding.\nFor the 'stratum_5' stratum: is this Work (state the acceptance) or Vacuous (state the reason it does not apply)? vacuous: No crates/core-model transition changes; existing scripts/gate.sh stays green.\nFor the 'stratum_6' stratum: is this Work (state the acceptance) or Vacuous (state the reason it does not apply)? work: Verify bash scripts/gate.sh onboarding exits 0 with ok=true and amendment_guard_wired=true and bash scripts/gate.sh passes.",
+  "restatement": "If a registry X1 validates an invariant then the registry X1 reports a result.",
+  "restatement_clauses": [
+    {
+      "id": "g0",
+      "text": "If a registry X1 validates an invariant then the registry X1 reports a result."
+    }
+  ],
+  "goal": "If a registry X1 validates an invariant then the registry X1 reports a result.",
+  "acceptance_criteria": [
+    "If a registry X1 validates an invariant then the registry X1 reports a result. (behavior #1)"
+  ],
+  "request_clauses": [
+    {
+      "id": "c1",
+      "text": "If a registry X1 validates an invariant then the registry X1 reports a result. (behavior #1)"
+    }
+  ],
+  "acceptance_tests": [
+    {
+      "description": "If a registry X1 validates an invariant then the registry X1 reports a result. (behavior #1)",
+      "max_runs": 1,
+      "proves": "If a registry X1 validates an invariant then the registry X1 reports a result. via behavior check #1",
+      "restatement_clause_id": "g0",
+      "then": [
+        {
+          "field": "",
+          "observe": "exit_code",
+          "op": "eq",
+          "value": 0
+        },
+        {
+          "field": "ok",
+          "observe": "stdout_json",
+          "op": "eq",
+          "value": true
+        },
+        {
+          "field": "amendment_guard_wired",
+          "observe": "stdout_json",
+          "op": "eq",
+          "value": true
+        }
+      ],
+      "timeout_seconds": 30,
+      "type": "behavior",
+      "when": {
+        "args": [
+          "onboarding"
+        ],
+        "interpreter": "bash",
+        "script": "scripts/gate.sh",
+        "stdin": ""
+      },
+      "clause_id": "c1"
+    }
+  ],
+  "phase_dispositions": [
+    {
+      "form": "vacuous",
+      "phase": "stratum_0",
+      "reason": "Reuses existing registry, invariant, and result vocabulary."
+    },
+    {
+      "form": "vacuous",
+      "phase": "stratum_1",
+      "reason": "No new Lean or Rust domain types required."
+    },
+    {
+      "acceptance": "Wire invariant-amendment-guard at commit boundary to protect .exophial/invariants.ir.json.",
+      "form": "work",
+      "phase": "stratum_2"
+    },
+    {
+      "acceptance": "Validate scripts/gates/check_invariant_amendment.py, .pre-commit-config.yaml, and docs/the-gates.md in scripts/gate.sh onboarding.",
+      "form": "work",
+      "phase": "stratum_3"
+    },
+    {
+      "form": "vacuous",
+      "phase": "stratum_5",
+      "reason": "No crates/core-model transition changes; existing scripts/gate.sh stays green."
+    },
+    {
+      "acceptance": "Verify bash scripts/gate.sh onboarding exits 0 with ok=true and amendment_guard_wired=true and bash scripts/gate.sh passes.",
+      "form": "work",
+      "phase": "stratum_6"
+    }
+  ],
+  "invariant_ids": [
+    "RW-003"
+  ]
+}
